@@ -1,4 +1,4 @@
-"""Durable jobs, workspace credentials, and a conservative dispatch ledger."""
+"""Durable jobs, self-serve workspaces, Stripe payment credits, and metered spend ledger."""
 
 from __future__ import annotations
 
@@ -17,8 +17,6 @@ MAX_CALLS = 10_000
 MAX_COST_MICROUSD = 10**12
 MAX_SECONDS = 86_400
 MAX_ACTIVE_JOBS = 10
-MAX_PENDING_REQUESTS = 500
-# The hosted deployment's owner workspace, provisioned from RSI_BOOTSTRAP_KEY_SHA256.
 HOSTED_OWNER_ID = "ws_" + hashlib.sha256(b"rsi-gateway-hosted-owner-v1").hexdigest()[:32]
 _EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,189}\.[A-Za-z]{2,63}")
 
@@ -36,7 +34,7 @@ class InvalidInput(StoreError, ValueError):
 
 
 class BudgetExceeded(StoreError):
-    """A job hit its call, spend, or time limit."""
+    """A job or workspace hit its call, spend, or time limit."""
 
 
 class Cancelled(StoreError):
@@ -51,6 +49,8 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    email TEXT,
+    email_hash TEXT,
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspace_limits (
@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS workspace_keys (
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces (id),
+    share_id TEXT,
     idempotency_key TEXT,
     request TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
@@ -100,28 +101,41 @@ CREATE TABLE IF NOT EXISTS dispatches (
     state TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'uncertain')),
     max_cost_microusd INTEGER NOT NULL,
     cost_microusd INTEGER,
+    provider_cost_microusd INTEGER DEFAULT 0,
     created_at REAL NOT NULL,
     settled_at REAL
 );
 CREATE INDEX IF NOT EXISTS dispatches_job ON dispatches (job_id, created_at);
+CREATE TABLE IF NOT EXISTS direct_charges (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces (id),
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'uncertain')),
+    max_cost_microusd INTEGER NOT NULL,
+    cost_microusd INTEGER,
+    provider_cost_microusd INTEGER DEFAULT 0,
+    created_at REAL NOT NULL,
+    settled_at REAL
+);
+CREATE INDEX IF NOT EXISTS direct_charges_workspace ON direct_charges (workspace_id, created_at);
+CREATE TABLE IF NOT EXISTS payments (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces (id),
+    stripe_session_id TEXT NOT NULL UNIQUE,
+    pack_id TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    credit_microusd INTEGER NOT NULL CHECK (credit_microusd >= 0),
+    status TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS payments_workspace ON payments (workspace_id, created_at);
 CREATE TABLE IF NOT EXISTS workers (
     id TEXT PRIMARY KEY,
     last_seen REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS access_requests (
-    id TEXT PRIMARY KEY,
-    email TEXT NOT NULL,
-    name TEXT NOT NULL,
-    use_case TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined')),
-    workspace_id TEXT REFERENCES workspaces (id),
-    created_at REAL NOT NULL,
-    decided_at REAL
-);
-CREATE INDEX IF NOT EXISTS access_requests_state ON access_requests (state, created_at);
 """
 
-_USAGE = """
+_JOB_USAGE_SQL = """
 COUNT(d.id) AS calls,
 COALESCE(SUM(d.cost_microusd), 0) AS spent_microusd,
 COALESCE(SUM(CASE WHEN d.state = 'reserved' THEN d.max_cost_microusd ELSE 0 END), 0)
@@ -145,7 +159,6 @@ def _json(value: object) -> str:
 
 
 def _submission_payload(request: dict) -> str:
-    # Routing is selected by the gateway, rather than supplied by the caller.
     if not isinstance(request, dict):
         raise StoreError("The job request must be a JSON object.")
     return _json({key: value for key, value in request.items() if key != "_routing"})
@@ -171,8 +184,31 @@ def _committed(usage: dict) -> int:
     return sum(usage[key] for key in ("spent_microusd", "reserved_microusd", "uncertain_microusd"))
 
 
+def _table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate(connection: sqlite3.Connection) -> None:
+    """Safely upgrade existing Railway databases without losing existing rows."""
+    ws_cols = _table_columns(connection, "workspaces")
+    if "email" not in ws_cols:
+        connection.execute("ALTER TABLE workspaces ADD COLUMN email TEXT")
+    if "email_hash" not in ws_cols:
+        connection.execute("ALTER TABLE workspaces ADD COLUMN email_hash TEXT")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS workspaces_email_hash ON workspaces (email_hash) WHERE email_hash IS NOT NULL")
+
+    job_cols = _table_columns(connection, "jobs")
+    if "share_id" not in job_cols:
+        connection.execute("ALTER TABLE jobs ADD COLUMN share_id TEXT")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_share_id ON jobs (share_id) WHERE share_id IS NOT NULL")
+
+    disp_cols = _table_columns(connection, "dispatches")
+    if "provider_cost_microusd" not in disp_cols:
+        connection.execute("ALTER TABLE dispatches ADD COLUMN provider_cost_microusd INTEGER DEFAULT 0")
+
+
 class Store:
-    """Keep each job transition and associated usage change atomic in SQLite."""
+    """Keep every job transition, payment credit, and usage charge atomic in SQLite."""
 
     def __init__(
         self, path: str | os.PathLike[str], *, clock: Callable[[], float] = time.time,
@@ -182,7 +218,6 @@ class Store:
         self._now = clock
         if site_spend_limit_microusd is not None:
             _integer(site_spend_limit_microusd, "Site spend limit", 0, MAX_COST_MICROUSD)
-        # A ceiling on committed model spend across every workspace, on top of each workspace's own limit.
         self.site_spend_limit_microusd = site_spend_limit_microusd
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -191,9 +226,11 @@ class Store:
         else:
             os.close(descriptor)
         with closing(self._connect()) as connection:
-            # WAL permits API reads while a worker commits progress and usage.
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
+            connection.execute("BEGIN IMMEDIATE")
+            _migrate(connection)
+            connection.commit()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
@@ -213,14 +250,26 @@ class Store:
                 connection.rollback()
                 raise
 
-    def create_workspace(self, name: str, spend_limit_microusd: int = 0) -> str:
+    def create_workspace(self, name: str, spend_limit_microusd: int = 0, *, email: str | None = None) -> str:
         workspace_id = _id("ws")
         name = _label(name, "Workspace name", 128).strip()
         _integer(spend_limit_microusd, "Workspace spend limit", 0, MAX_COST_MICROUSD)
+        clean_email: str | None = None
+        email_hash: str | None = None
+        if email is not None and email.strip():
+            candidate = email.strip().lower()
+            if len(candidate) > 254 or not _EMAIL.fullmatch(candidate):
+                raise InvalidInput("Enter a valid email address.")
+            clean_email = candidate
+            email_hash = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
         with self._transaction() as connection:
+            if email_hash is not None:
+                exists = connection.execute("SELECT 1 FROM workspaces WHERE email_hash = ?", (email_hash,)).fetchone()
+                if exists is not None:
+                    raise Conflict("An account with this email already exists. Use your existing API key.")
             connection.execute(
-                "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)",
-                (workspace_id, name, self._now()),
+                "INSERT INTO workspaces (id, name, email, email_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                (workspace_id, name, clean_email, email_hash, self._now()),
             )
             connection.execute(
                 "INSERT INTO workspace_limits (workspace_id, spend_limit_microusd) VALUES (?, ?)",
@@ -228,8 +277,65 @@ class Store:
             )
         return workspace_id
 
+    def signup_workspace(
+        self, *, email: str | None = None, name: str | None = None, free_trial_microusd: int = 500_000,
+    ) -> dict:
+        """Self-serve instant workspace + write API key with free trial credits."""
+        _integer(free_trial_microusd, "Free trial credit", 0, MAX_COST_MICROUSD)
+        clean_email: str | None = None
+        email_hash: str | None = None
+        if email is not None and email != "":
+            if not isinstance(email, str) or len(email.strip()) > 254 or not _EMAIL.fullmatch(email.strip()):
+                raise InvalidInput("Enter a valid email address.")
+            clean_email = email.strip().lower()
+            email_hash = hashlib.sha256(clean_email.encode("utf-8")).hexdigest()
+        if name is not None and name != "":
+            if not isinstance(name, str) or len(name.strip()) > 120:
+                raise InvalidInput("Keep workspace name to 120 characters or fewer.")
+            label = name.strip()
+        else:
+            label = clean_email[:120] if clean_email else "Quickstart workspace"
+
+        workspace_id = _id("ws")
+        key_id = _id("key")
+        token = "rsi_" + secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        now = self._now()
+        with self._transaction() as connection:
+            if email_hash is not None:
+                exists = connection.execute("SELECT 1 FROM workspaces WHERE email_hash = ?", (email_hash,)).fetchone()
+                if exists is not None:
+                    raise Conflict("An account with this email already exists. Use your existing API key.")
+            connection.execute(
+                "INSERT INTO workspaces (id, name, email, email_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                (workspace_id, label, clean_email, email_hash, now),
+            )
+            connection.execute(
+                "INSERT INTO workspace_limits (workspace_id, spend_limit_microusd) VALUES (?, ?)",
+                (workspace_id, free_trial_microusd),
+            )
+            connection.execute(
+                "INSERT INTO workspace_keys (id, workspace_id, role, token_hash, created_at) VALUES (?, ?, 'write', ?, ?)",
+                (key_id, workspace_id, digest, now),
+            )
+            usage = self._workspace_usage(connection, workspace_id)
+        return {
+            "workspace_id": workspace_id,
+            "name": label,
+            "email": clean_email,
+            "key": {"id": key_id, "token": token},
+            "api_key": token,
+            "usage": usage,
+        }
+
+    def workspace_info(self, workspace_id: str) -> dict | None:
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT id, name, email, created_at FROM workspaces WHERE id = ?", (workspace_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
     def set_spend_limit(self, workspace_id: str, limit: int) -> int:
-        """Set the total workspace dispatch allowance, including already incurred usage."""
         _integer(limit, "Workspace spend limit", 0, MAX_COST_MICROUSD)
         with self._transaction() as connection:
             if connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is None:
@@ -240,6 +346,74 @@ class Store:
                 (workspace_id, limit),
             )
         return limit
+
+    def add_credits(self, workspace_id: str, credit_microusd: int) -> int:
+        _integer(credit_microusd, "Credit amount", 1, MAX_COST_MICROUSD)
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT spend_limit_microusd FROM workspace_limits WHERE workspace_id = ?", (workspace_id,),
+            ).fetchone()
+            if row is None:
+                if connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is None:
+                    raise StoreError("Workspace does not exist.")
+                new_limit = credit_microusd
+            else:
+                new_limit = min(MAX_COST_MICROUSD, row["spend_limit_microusd"] + credit_microusd)
+            connection.execute(
+                """INSERT INTO workspace_limits (workspace_id, spend_limit_microusd) VALUES (?, ?)
+                   ON CONFLICT (workspace_id) DO UPDATE SET spend_limit_microusd = excluded.spend_limit_microusd""",
+                (workspace_id, new_limit),
+            )
+        return new_limit
+
+    def record_payment(
+        self, stripe_session_id: str, workspace_id: str, pack_id: str, amount_cents: int, credit_microusd: int,
+    ) -> dict:
+        """Atomically record a completed Stripe Checkout payment and credit the workspace once."""
+        _label(stripe_session_id, "Stripe session ID", 256)
+        _label(pack_id, "Pack ID", 64)
+        _integer(amount_cents, "Payment amount", 0, 10**9)
+        _integer(credit_microusd, "Credit microusd", 1, MAX_COST_MICROUSD)
+        with self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT * FROM payments WHERE stripe_session_id = ?", (stripe_session_id,),
+            ).fetchone()
+            if existing is not None:
+                return {
+                    "recorded": False,
+                    "payment": dict(existing),
+                    "usage": self._workspace_usage(connection, existing["workspace_id"]),
+                }
+            if connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is None:
+                raise StoreError("Workspace does not exist.")
+            payment_id = _id("pay")
+            now = self._now()
+            connection.execute(
+                """INSERT INTO payments (id, workspace_id, stripe_session_id, pack_id, amount_cents, credit_microusd, status, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'paid', ?)""",
+                (payment_id, workspace_id, stripe_session_id, pack_id, amount_cents, credit_microusd, now),
+            )
+            current = connection.execute(
+                "SELECT spend_limit_microusd FROM workspace_limits WHERE workspace_id = ?", (workspace_id,),
+            ).fetchone()
+            new_limit = min(MAX_COST_MICROUSD, (current["spend_limit_microusd"] if current else 0) + credit_microusd)
+            connection.execute(
+                """INSERT INTO workspace_limits (workspace_id, spend_limit_microusd) VALUES (?, ?)
+                   ON CONFLICT (workspace_id) DO UPDATE SET spend_limit_microusd = excluded.spend_limit_microusd""",
+                (workspace_id, new_limit),
+            )
+            payment = dict(connection.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone())
+            usage = self._workspace_usage(connection, workspace_id)
+        return {"recorded": True, "payment": payment, "usage": usage}
+
+    def payments(self, workspace_id: str, limit: int = 50) -> list[dict]:
+        _integer(limit, "Payment list limit", 1, 200)
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT * FROM payments WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (workspace_id, limit),
+            )
+            return [dict(row) for row in rows]
 
     def create_key(self, workspace_id: str, role: str = "write") -> dict:
         if role not in ("read", "write"):
@@ -258,7 +432,6 @@ class Store:
         return {"id": key_id, "token": token}
 
     def bootstrap_workspace(self, token_hash: str) -> None:
-        """Provision the hosted workspace once. Never replace or reissue its key."""
         if len(token_hash) != 64 or any(char not in "0123456789abcdef" for char in token_hash):
             raise StoreError("The hosted workspace key hash must be 64 lowercase hexadecimal characters.")
         workspace_id = HOSTED_OWNER_ID
@@ -266,7 +439,7 @@ class Store:
             if connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone():
                 return
             now = self._now()
-            connection.execute("INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)", (workspace_id, "RSI Library", now))
+            connection.execute("INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)", (workspace_id, "RSI Library Owner", now))
             connection.execute("INSERT INTO workspace_limits (workspace_id, spend_limit_microusd) VALUES (?, 0)", (workspace_id,))
             connection.execute(
                 "INSERT INTO workspace_keys (id, workspace_id, role, token_hash, created_at) VALUES (?, ?, 'write', ?, ?)",
@@ -295,35 +468,94 @@ class Store:
     @staticmethod
     def _job_usage(connection: sqlite3.Connection, job_id: str) -> dict:
         row = connection.execute(
-            "SELECT " + _USAGE + " FROM dispatches AS d WHERE job_id = ?", (job_id,),
+            "SELECT " + _JOB_USAGE_SQL + " FROM dispatches AS d WHERE job_id = ?", (job_id,),
         ).fetchone()
         return dict(row)
 
     @staticmethod
     def _workspace_usage(connection: sqlite3.Connection, workspace_id: str) -> dict:
-        row = connection.execute(
-            "SELECT " + _USAGE + " FROM dispatches AS d JOIN jobs AS j ON d.job_id = j.id WHERE j.workspace_id = ?",
+        d_row = connection.execute(
+            """SELECT COUNT(d.id) AS calls,
+                      COALESCE(SUM(d.cost_microusd), 0) AS spent_microusd,
+                      COALESCE(SUM(COALESCE(d.provider_cost_microusd, 0)), 0) AS provider_spent_microusd,
+                      COALESCE(SUM(CASE WHEN d.state = 'reserved' THEN d.max_cost_microusd ELSE 0 END), 0) AS reserved_microusd,
+                      COALESCE(SUM(CASE WHEN d.state = 'uncertain' THEN d.max_cost_microusd ELSE 0 END), 0) AS uncertain_microusd
+               FROM dispatches AS d JOIN jobs AS j ON d.job_id = j.id WHERE j.workspace_id = ?""",
             (workspace_id,),
         ).fetchone()
-        limit = connection.execute(
+        c_row = connection.execute(
+            """SELECT COUNT(id) AS calls,
+                      COALESCE(SUM(cost_microusd), 0) AS spent_microusd,
+                      COALESCE(SUM(COALESCE(provider_cost_microusd, 0)), 0) AS provider_spent_microusd,
+                      COALESCE(SUM(CASE WHEN state = 'reserved' THEN max_cost_microusd ELSE 0 END), 0) AS reserved_microusd,
+                      COALESCE(SUM(CASE WHEN state = 'uncertain' THEN max_cost_microusd ELSE 0 END), 0) AS uncertain_microusd
+               FROM direct_charges WHERE workspace_id = ?""",
+            (workspace_id,),
+        ).fetchone()
+        limit_row = connection.execute(
             "SELECT spend_limit_microusd FROM workspace_limits WHERE workspace_id = ?", (workspace_id,),
         ).fetchone()
-        return {**dict(row), "spend_limit_microusd": limit[0] if limit is not None else 0}
+        spend_limit = limit_row[0] if limit_row is not None else 0
+        spent = d_row["spent_microusd"] + c_row["spent_microusd"]
+        reserved = d_row["reserved_microusd"] + c_row["reserved_microusd"]
+        uncertain = d_row["uncertain_microusd"] + c_row["uncertain_microusd"]
+        return {
+            "calls": d_row["calls"] + c_row["calls"],
+            "spent_microusd": spent,
+            "provider_spent_microusd": d_row["provider_spent_microusd"] + c_row["provider_spent_microusd"],
+            "reserved_microusd": reserved,
+            "uncertain_microusd": uncertain,
+            "spend_limit_microusd": spend_limit,
+            "remaining_microusd": max(0, spend_limit - spent - reserved - uncertain),
+        }
 
     @staticmethod
     def _site_usage(connection: sqlite3.Connection) -> dict:
-        return dict(connection.execute("SELECT " + _USAGE + " FROM dispatches AS d").fetchone())
+        d_row = connection.execute(
+            """SELECT COUNT(id) AS calls,
+                      COALESCE(SUM(cost_microusd), 0) AS spent_microusd,
+                      COALESCE(SUM(COALESCE(provider_cost_microusd, 0)), 0) AS provider_spent_microusd,
+                      COALESCE(SUM(CASE WHEN state = 'reserved' THEN max_cost_microusd ELSE 0 END), 0) AS reserved_microusd,
+                      COALESCE(SUM(CASE WHEN state = 'uncertain' THEN max_cost_microusd ELSE 0 END), 0) AS uncertain_microusd
+               FROM dispatches""",
+        ).fetchone()
+        c_row = connection.execute(
+            """SELECT COUNT(id) AS calls,
+                      COALESCE(SUM(cost_microusd), 0) AS spent_microusd,
+                      COALESCE(SUM(COALESCE(provider_cost_microusd, 0)), 0) AS provider_spent_microusd,
+                      COALESCE(SUM(CASE WHEN state = 'reserved' THEN max_cost_microusd ELSE 0 END), 0) AS reserved_microusd,
+                      COALESCE(SUM(CASE WHEN state = 'uncertain' THEN max_cost_microusd ELSE 0 END), 0) AS uncertain_microusd
+               FROM direct_charges""",
+        ).fetchone()
+        spent = d_row["spent_microusd"] + c_row["spent_microusd"]
+        provider_spent = d_row["provider_spent_microusd"] + c_row["provider_spent_microusd"]
+        return {
+            "calls": d_row["calls"] + c_row["calls"],
+            "spent_microusd": spent,
+            "provider_spent_microusd": provider_spent,
+            "gross_margin_microusd": spent - provider_spent,
+            "reserved_microusd": d_row["reserved_microusd"] + c_row["reserved_microusd"],
+            "uncertain_microusd": d_row["uncertain_microusd"] + c_row["uncertain_microusd"],
+        }
 
     def site_usage(self) -> dict:
-        """Model usage across every workspace, with the site-wide ceiling if one is set."""
         with self._transaction(write=False) as connection:
             usage = self._site_usage(connection)
-        return {**usage, "site_spend_limit_microusd": self.site_spend_limit_microusd}
+            ws_count = connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
+            pay = connection.execute("SELECT COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS cents FROM payments").fetchone()
+        return {
+            **usage,
+            "workspaces_count": ws_count,
+            "payments_count": pay["count"],
+            "payments_cents_total": pay["cents"],
+            "site_spend_limit_microusd": self.site_spend_limit_microusd,
+        }
 
     @classmethod
     def _view(cls, connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
         return {
             "id": row["id"],
+            "share_id": row["share_id"],
             "workspace_id": row["workspace_id"],
             "state": row["state"],
             "request": json.loads(row["request"]),
@@ -389,13 +621,14 @@ class Store:
             if active >= MAX_ACTIVE_JOBS:
                 raise Conflict(f"A workspace can have up to {MAX_ACTIVE_JOBS} active jobs.")
             job_id = _id("job")
+            share_id = _id("shr")
             now = self._now()
             connection.execute(
                 """INSERT INTO jobs
-                    (id, workspace_id, idempotency_key, request, state, created_at, updated_at,
+                    (id, workspace_id, share_id, idempotency_key, request, state, created_at, updated_at,
                      max_calls, max_cost_microusd, max_seconds)
-                   VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
-                (job_id, workspace_id, idempotency_key, payload, now, now, max_calls, max_cost, max_seconds),
+                   VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
+                (job_id, workspace_id, share_id, idempotency_key, payload, now, now, max_calls, max_cost, max_seconds),
             )
             return self._view(connection, self._find(connection, workspace_id, job_id))
 
@@ -403,6 +636,28 @@ class Store:
         with self._transaction(write=False) as connection:
             row = self._find(connection, workspace_id, job_id)
             return self._view(connection, row) if row is not None else None
+
+    def get_shared(self, share_id: str) -> dict | None:
+        """Sanitized read-only proof view for a shared run link."""
+        with self._transaction(write=False) as connection:
+            row = connection.execute("SELECT * FROM jobs WHERE share_id = ?", (share_id,)).fetchone()
+            if row is None:
+                return None
+            view = self._view(connection, row)
+        req = view["request"]
+        return {
+            "share_id": view["share_id"],
+            "state": view["state"],
+            "error": view["error"],
+            "progress": view["progress"],
+            "created_at": view["created_at"],
+            "updated_at": view["updated_at"],
+            "usage": view["usage"],
+            "original": req.get("artifact"),
+            "objective": req.get("objective"),
+            "routing": req.get("_routing"),
+            "result": view["result"],
+        }
 
     def list(self, workspace_id: str, limit: int = 50) -> list[dict]:
         _integer(limit, "Job list limit", 1, 100)
@@ -515,6 +770,42 @@ class Store:
                 "UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ?", (payload, now, job_id),
             )
 
+    def reserve_direct(self, workspace_id: str, max_cost_microusd: int, kind: str) -> str:
+        """Reserve credits for a synchronous single-call operation such as draft_tests."""
+        _integer(max_cost_microusd, "Direct reservation", 0, MAX_COST_MICROUSD)
+        _label(kind, "Charge kind", 64)
+        charge_id = _id("chg")
+        with self._transaction() as connection:
+            if connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is None:
+                raise StoreError("Workspace does not exist.")
+            if max_cost_microusd:
+                ws_usage = self._workspace_usage(connection, workspace_id)
+                if _committed(ws_usage) + max_cost_microusd > ws_usage["spend_limit_microusd"]:
+                    raise BudgetExceeded("Insufficient workspace credits. Top up your balance to continue.")
+                if self.site_spend_limit_microusd is not None:
+                    site = self._site_usage(connection)
+                    if _committed(site) + max_cost_microusd > self.site_spend_limit_microusd:
+                        raise BudgetExceeded("The gateway has reached its total model spend limit for now.")
+            connection.execute(
+                """INSERT INTO direct_charges (id, workspace_id, kind, state, max_cost_microusd, created_at)
+                   VALUES (?, ?, ?, 'reserved', ?, ?)""",
+                (charge_id, workspace_id, kind, max_cost_microusd, self._now()),
+            )
+        return charge_id
+
+    def settle_direct(self, charge_id: str, cost_microusd: int | None, *, provider_cost_microusd: int = 0) -> None:
+        if cost_microusd is not None:
+            _integer(cost_microusd, "Direct charge cost", 0, MAX_COST_MICROUSD)
+        _integer(provider_cost_microusd, "Provider cost", 0, MAX_COST_MICROUSD)
+        state = "uncertain" if cost_microusd is None else "settled"
+        with self._transaction() as connection:
+            connection.execute(
+                """UPDATE direct_charges
+                   SET state = ?, cost_microusd = ?, provider_cost_microusd = ?, settled_at = ?
+                   WHERE id = ? AND state = 'reserved'""",
+                (state, cost_microusd, provider_cost_microusd, self._now(), charge_id),
+            )
+
     def reserve(self, job_id: str, lease_token: str, max_cost_microusd: int, stage: str) -> str:
         _integer(max_cost_microusd, "Dispatch reservation", 0, MAX_COST_MICROUSD)
         _label(stage, "Dispatch stage", 96)
@@ -531,7 +822,7 @@ class Store:
             if max_cost_microusd:
                 workspace_usage = self._workspace_usage(connection, row["workspace_id"])
                 if _committed(workspace_usage) + max_cost_microusd > workspace_usage["spend_limit_microusd"]:
-                    raise BudgetExceeded("There is insufficient workspace spend allowance for the next dispatch.")
+                    raise BudgetExceeded("Insufficient workspace credits. Top up your balance to continue.")
                 if self.site_spend_limit_microusd is not None:
                     site = self._site_usage(connection)
                     if _committed(site) + max_cost_microusd > self.site_spend_limit_microusd:
@@ -559,9 +850,13 @@ class Store:
             (state, result, error, now, job_id),
         )
 
-    def settle(self, job_id: str, lease_token: str, reservation_id: str, cost_microusd: int | None) -> None:
+    def settle(
+        self, job_id: str, lease_token: str, reservation_id: str, cost_microusd: int | None,
+        *, provider_cost_microusd: int = 0,
+    ) -> None:
         if cost_microusd is not None:
             _integer(cost_microusd, "Actual dispatch cost", 0, MAX_COST_MICROUSD)
+        _integer(provider_cost_microusd, "Provider dispatch cost", 0, MAX_COST_MICROUSD)
         state = "uncertain" if cost_microusd is None else "settled"
         with self._transaction() as connection:
             now = self._now()
@@ -576,14 +871,13 @@ class Store:
                     return
                 raise Conflict("This dispatch has already been settled.")
             connection.execute(
-                "UPDATE dispatches SET state = ?, cost_microusd = ?, settled_at = ? WHERE id = ?",
-                (state, cost_microusd, now, reservation_id),
+                "UPDATE dispatches SET state = ?, cost_microusd = ?, provider_cost_microusd = ?, settled_at = ? WHERE id = ?",
+                (state, cost_microusd, provider_cost_microusd, now, reservation_id),
             )
             breach = cost_microusd is not None and cost_microusd > reservation["max_cost_microusd"]
             if breach:
                 self._end(connection, job_id, "failed", now, error="Provider charge exceeded its dispatch reservation.")
         if breach:
-            # Commit the observed charge and terminal state before signaling the error.
             raise BudgetExceeded("Provider charge exceeded its dispatch reservation.")
 
     def finish(
@@ -612,7 +906,6 @@ class Store:
                 self._end(connection, job_id, "failed", now, error=(error or "The job ended before completion.")[:1024])
 
     def reap(self) -> int:
-        """Recover expired work without replaying a possibly billable dispatch."""
         with self._transaction() as connection:
             now = self._now()
             rows = connection.execute(
@@ -655,7 +948,6 @@ class Store:
             return [dict(row) for row in rows]
 
     def reconcile(self, reservation_id: str, cost_microusd: int) -> dict:
-        """Apply a confirmed provider charge to an interrupted, uncertain dispatch."""
         _integer(cost_microusd, "Actual dispatch cost", 0, MAX_COST_MICROUSD)
         with self._transaction() as connection:
             now = self._now()
@@ -680,97 +972,7 @@ class Store:
             row = connection.execute("SELECT * FROM dispatches WHERE id = ?", (reservation_id,)).fetchone()
             return dict(row)
 
-    @staticmethod
-    def _request_view(row: sqlite3.Row) -> dict:
-        return {key: row[key] for key in row.keys()}
-
-    def request_access(self, email: str, name: str, use_case: str) -> dict:
-        """Queue a request for a workspace key. A repeat request from a pending address is not duplicated."""
-        if not isinstance(email, str) or len(email.strip()) > 254 or not _EMAIL.fullmatch(email.strip()):
-            raise InvalidInput("Enter a valid email address.")
-        if name is not None and (not isinstance(name, str) or len(name) > 120):
-            raise InvalidInput("Keep your name to 120 characters or fewer.")
-        if not isinstance(use_case, str) or not 10 <= len(use_case.strip()) <= 2000:
-            raise InvalidInput("Describe what you want to improve in 10 to 2,000 characters.")
-        email = email.strip().lower()
-        name = name.strip() if isinstance(name, str) and name.strip() else "Not given"
-        use_case = use_case.strip()
-        with self._transaction() as connection:
-            existing = connection.execute(
-                "SELECT * FROM access_requests WHERE email = ? AND state = 'pending'", (email,),
-            ).fetchone()
-            if existing is not None:
-                return self._request_view(existing)
-            pending = connection.execute("SELECT COUNT(*) FROM access_requests WHERE state = 'pending'").fetchone()[0]
-            if pending >= MAX_PENDING_REQUESTS:
-                raise Conflict("The request queue is full. Please try again later.")
-            request_id = _id("req")
-            connection.execute(
-                """INSERT INTO access_requests (id, email, name, use_case, state, created_at)
-                   VALUES (?, ?, ?, ?, 'pending', ?)""",
-                (request_id, email, name, use_case, self._now()),
-            )
-            return self._request_view(connection.execute("SELECT * FROM access_requests WHERE id = ?", (request_id,)).fetchone())
-
-    def access_requests(self, state: str | None = "pending", limit: int = 100) -> list[dict]:
-        _integer(limit, "Access request list limit", 1, 500)
-        if state not in (None, "pending", "approved", "declined"):
-            raise StoreError("Filter access requests by pending, approved, or declined.")
-        with self._transaction(write=False) as connection:
-            rows = connection.execute(
-                """SELECT * FROM access_requests WHERE (? IS NULL OR state = ?)
-                   ORDER BY created_at DESC, rowid DESC LIMIT ?""",
-                (state, state, limit),
-            )
-            return [self._request_view(row) for row in rows]
-
-    def approve_access(self, request_id: str, spend_limit_microusd: int) -> dict:
-        """Create the requester's workspace and write key in one step. The token is returned only here."""
-        _integer(spend_limit_microusd, "Workspace spend limit", 0, MAX_COST_MICROUSD)
-        with self._transaction() as connection:
-            row = connection.execute("SELECT * FROM access_requests WHERE id = ?", (request_id,)).fetchone()
-            if row is None:
-                raise InvalidInput("Unknown access request.")
-            if row["state"] != "pending":
-                raise Conflict(f"This request was already {row['state']}.")
-            now = self._now()
-            workspace_id = _id("ws")
-            connection.execute(
-                "INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)",
-                (workspace_id, row["email"][:128], now),
-            )
-            connection.execute(
-                "INSERT INTO workspace_limits (workspace_id, spend_limit_microusd) VALUES (?, ?)",
-                (workspace_id, spend_limit_microusd),
-            )
-            key_id = _id("key")
-            token = "rsi_" + secrets.token_urlsafe(32)
-            connection.execute(
-                "INSERT INTO workspace_keys (id, workspace_id, role, token_hash, created_at) VALUES (?, ?, 'write', ?, ?)",
-                (key_id, workspace_id, hashlib.sha256(token.encode("ascii")).hexdigest(), now),
-            )
-            connection.execute(
-                "UPDATE access_requests SET state = 'approved', workspace_id = ?, decided_at = ? WHERE id = ?",
-                (workspace_id, now, request_id),
-            )
-            request = self._request_view(connection.execute("SELECT * FROM access_requests WHERE id = ?", (request_id,)).fetchone())
-        return {"request": request, "workspace_id": workspace_id, "spend_limit_microusd": spend_limit_microusd,
-                "key": {"id": key_id, "token": token}}
-
-    def decline_access(self, request_id: str) -> dict:
-        with self._transaction() as connection:
-            row = connection.execute("SELECT * FROM access_requests WHERE id = ?", (request_id,)).fetchone()
-            if row is None:
-                raise InvalidInput("Unknown access request.")
-            if row["state"] != "pending":
-                raise Conflict(f"This request was already {row['state']}.")
-            connection.execute(
-                "UPDATE access_requests SET state = 'declined', decided_at = ? WHERE id = ?", (self._now(), request_id),
-            )
-            return self._request_view(connection.execute("SELECT * FROM access_requests WHERE id = ?", (request_id,)).fetchone())
-
     def backup(self, path: str | os.PathLike[str]) -> None:
-        """Write a consistent online backup into a new owner-readable file."""
         destination = Path(path)
         descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)

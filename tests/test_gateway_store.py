@@ -1,4 +1,4 @@
-"""Regression coverage for job ownership, dispatch accounting, and crash recovery."""
+"""Regression coverage for job ownership, billing credits, dispatch accounting, and crash recovery."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -8,7 +8,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from rsi_library.gateway.store import BudgetExceeded, Cancelled, Conflict, LeaseLost, Store
+from rsi_library.gateway.store import BudgetExceeded, Cancelled, Conflict, InvalidInput, LeaseLost, Store
 
 
 class StoreTests(unittest.TestCase):
@@ -38,10 +38,49 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(self.store.authenticate(read_key["token"]))
 
         job = self.submit()
+        self.assertIsNotNone(job["share_id"])
         self.assertIsNone(self.store.get(other, job["id"]))
         self.assertIsNone(self.store.cancel(other, job["id"]))
         self.assertEqual(self.store.list(other), [])
         self.assertEqual(self.store.get(self.workspace, job["id"])["state"], "queued")
+
+    def test_self_serve_signup_dedupes_email_and_credits_idempotently(self):
+        created = self.store.signup_workspace(email=" Ada@Example.com ", name="Ada", free_trial_microusd=500_000)
+        self.assertEqual(created["email"], "ada@example.com")
+        self.assertEqual(created["usage"]["remaining_microusd"], 500_000)
+        identity = self.store.authenticate(created["api_key"])
+        self.assertEqual(identity, {"workspace_id": created["workspace_id"], "role": "write"})
+
+        with self.assertRaises(Conflict):
+            self.store.signup_workspace(email="ada@example.com", free_trial_microusd=500_000)
+        with self.assertRaises(InvalidInput):
+            self.store.signup_workspace(email="not-an-email")
+
+        # Keyless quickstart works too
+        anon = self.store.signup_workspace(free_trial_microusd=250_000)
+        self.assertEqual(anon["usage"]["spend_limit_microusd"], 250_000)
+
+        # Idempotent Stripe payment crediting
+        first = self.store.record_payment("cs_live_123", created["workspace_id"], "starter", 1000, 10_000_000)
+        self.assertTrue(first["recorded"])
+        self.assertEqual(first["usage"]["spend_limit_microusd"], 10_500_000)
+        duplicate = self.store.record_payment("cs_live_123", created["workspace_id"], "starter", 1000, 10_000_000)
+        self.assertFalse(duplicate["recorded"])
+        self.assertEqual(duplicate["usage"]["spend_limit_microusd"], 10_500_000)
+        self.assertEqual(len(self.store.payments(created["workspace_id"])), 1)
+        self.assertEqual(self.store.site_usage()["payments_cents_total"], 1000)
+
+    def test_direct_charges_and_margin_tracking(self):
+        charge = self.store.reserve_direct(self.workspace, 200, "draft_tests")
+        self.assertEqual(self.store.usage(self.workspace)["reserved_microusd"], 200)
+        self.assertEqual(self.store.usage(self.workspace)["remaining_microusd"], 800)
+        self.store.settle_direct(charge, 90, provider_cost_microusd=30)
+        usage = self.store.usage(self.workspace)
+        self.assertEqual(usage["spent_microusd"], 90)
+        self.assertEqual(usage["provider_spent_microusd"], 30)
+        self.assertEqual(usage["remaining_microusd"], 910)
+        site = self.store.site_usage()
+        self.assertEqual(site["gross_margin_microusd"], 60)
 
     def test_hosted_bootstrap_preserves_the_workspace_and_does_not_revive_a_key(self):
         original = "rsi_" + "a" * 43
@@ -94,9 +133,9 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(BudgetExceeded):
             self.store.reserve(job_id, lease, 41, "judge")
         second = self.store.reserve(job_id, lease, 40, "judge")
-        self.store.settle(job_id, lease, second, 20)
+        self.store.settle(job_id, lease, second, 20, provider_cost_microusd=10)
         third = self.store.reserve(job_id, lease, 20, "judge")
-        self.store.settle(job_id, lease, third, 15)
+        self.store.settle(job_id, lease, third, 15, provider_cost_microusd=5)
         with self.assertRaises(BudgetExceeded):
             self.store.reserve(job_id, lease, 0, "another")
         self.store.finish(job_id, lease, {"verified": True})
@@ -200,30 +239,6 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(backup.get(self.workspace, job_id), self.store.get(self.workspace, job_id))
         self.assertEqual(backup.ledger(self.workspace), self.store.ledger(self.workspace))
 
-    def test_access_requests_dedupe_and_approval_issues_one_scoped_key(self):
-        first = self.store.request_access(" Ada@Example.com ", "Ada", "Improve my support ticket router.")
-        again = self.store.request_access("ada@example.com", None, "A second message about the same router.")
-        self.assertEqual(again["id"], first["id"])
-        self.assertEqual(first["email"], "ada@example.com")
-        with self.assertRaises(ValueError):
-            self.store.request_access("not-an-email", "Bob", "Something worth improving.")
-        with self.assertRaises(ValueError):
-            self.store.request_access("bob@example.com", "Bob", "short")
-        approved = self.store.approve_access(first["id"], 250_000)
-        identity = self.store.authenticate(approved["key"]["token"])
-        self.assertEqual(identity, {"workspace_id": approved["workspace_id"], "role": "write"})
-        self.assertEqual(self.store.usage(approved["workspace_id"])["spend_limit_microusd"], 250_000)
-        self.assertEqual(self.store.access_requests("approved")[0]["workspace_id"], approved["workspace_id"])
-        self.assertEqual(self.store.access_requests(), [])
-        with self.assertRaises(Conflict):
-            self.store.approve_access(first["id"], 0)
-        # A new request after a decision is a new request.
-        second = self.store.request_access("ada@example.com", "Ada", "Another project to improve.")
-        self.assertNotEqual(second["id"], first["id"])
-        self.assertEqual(self.store.decline_access(second["id"])["state"], "declined")
-        with self.assertRaises(Conflict):
-            self.store.decline_access(second["id"])
-
     def test_site_limit_caps_committed_spend_across_workspaces(self):
         capped = Store(self.path, clock=lambda: self.now, site_spend_limit_microusd=100)
         other = capped.create_workspace("Other", spend_limit_microusd=1000)
@@ -251,6 +266,18 @@ class StoreTests(unittest.TestCase):
             self.store.reserve(job["id"], job["lease_token"], 0, "proposal")
         self.assertEqual(self.store.reap(), 1)
         self.assertEqual(self.store.get(self.workspace, job["id"])["state"], "failed")
+
+    def test_get_shared_strips_workspace_secrets_and_private_holdout(self):
+        submitted = self.store.submit(self.workspace, {
+            **self.request,
+            "artifact": {"type": "prompt", "text": "orig"},
+            "task": {"train": [{"input": "t", "expected": "e"}], "holdout": [{"input": "secret", "expected": "e"}]},
+            "objective": "normalized",
+        })
+        shared = self.store.get_shared(submitted["share_id"])
+        self.assertEqual(shared["share_id"], submitted["share_id"])
+        self.assertNotIn("workspace_id", shared)
+        self.assertNotIn("task", shared)
 
 
 if __name__ == "__main__":

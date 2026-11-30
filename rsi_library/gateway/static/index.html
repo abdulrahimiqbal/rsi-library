@@ -3,186 +3,426 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Self-improvement loops you can run and check: pick a loop, change any part, and test whether the new version of your prompt or function really beats the old one. Works for people and for AI assistants.">
-  <title>RSI Library</title>
-  <link rel="canonical" href="https://rsilibrary.xyz/">
-  <meta property="og:type" content="website">
-  <meta property="og:site_name" content="RSI Library">
-  <meta property="og:title" content="RSI Library: self-improvement loops you can run and check">
-  <meta property="og:description" content="Change any part of a loop, run it, and test whether the new version really wins. Prompts, prompt chains and functions; for people and for AI assistants.">
-  <meta property="og:url" content="https://rsilibrary.xyz/">
-  <meta property="og:image" content="https://rsilibrary.xyz/og.png">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="A loop drawn as five parts around a held-back score of 92 percent.">
-  <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317233b'/%3E%3Cpath d='M9 22V10l7 6 7-6v12' fill='none' stroke='%23f5f6f3' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='16' cy='16' r='2.4' fill='%237f9bff'/%3E%3C/svg%3E">
-  <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for AI agents">
-  <link rel="stylesheet" href="/site.css">
-  <script src="/lab.js" defer></script>
+  <meta name="description" content="OpenRouter for RSI: optimize any prompt or prompt chain across self-improvement algorithms and models, with independent holdout proof. Use via chat MCP, REST API, or web.">
+  <title>RSI Library — OpenRouter for Self-Improving Prompts</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23121620'/%3E%3Cpath d='M8 22l6-12 5 7 5-9' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for AI assistants">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#canvas">Skip to the canvas</a>
-  <header class="masthead">
-    <div class="wide masthead-row">
-      <a class="wordmark" href="/">RSI Library</a>
-      <nav aria-label="Site">
-        <a href="/#canvas">Canvas</a>
-        <a href="/#measured">Measured</a>
-        <a href="/#gallery">Gallery</a>
-        <a href="/#assistant">For assistants</a>
-        <a href="/jobs">Hosted jobs</a>
-        <a href="https://github.com/abdulrahimiqbal/rsi-library" rel="noopener">Source</a>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand-group">
+        <a class="brand" href="/">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>RSI <strong>Library</strong></span>
+        </a>
+        <span class="pill subtle">OpenRouter for RSI</span>
+        <span id="mode-badge" class="pill mode-pill" hidden></span>
+      </div>
+      <nav id="main-nav" class="tabs" aria-label="Primary">
+        <button type="button" class="tab active" data-tab="optimize">Optimize</button>
+        <button type="button" class="tab" data-tab="connect">Chat &amp; API</button>
+        <button type="button" class="tab" data-tab="history">Runs</button>
+        <button type="button" class="tab" data-tab="billing">Credits</button>
       </nav>
+      <div class="header-right">
+        <button id="balance-pill" type="button" class="balance-pill" hidden>
+          <span id="balance-text">$0.00</span>
+          <span class="plus">+ Add</span>
+        </button>
+        <button id="disconnect-btn" type="button" class="btn ghost small" hidden>Sign out</button>
+      </div>
     </div>
   </header>
 
-  <main>
-    <section class="wide studio" id="studio" aria-label="Loop canvas" data-mode="loop">
-      <aside class="templates" aria-label="Templates">
-        <h2>Templates</h2>
-        <h3>Run here, no model</h3>
-        <ul id="templates-offline" class="template-list"></ul>
-        <h3>Improve your prompt</h3>
-        <ul id="templates-driven" class="template-list"></ul>
-        <h3>Improve a function</h3>
-        <ul id="templates-code" class="template-list"></ul>
-        <p class="hint">A template is a starting loop. Load one, then change any part on the canvas.</p>
-      </aside>
+  <main class="shell" id="app-main">
+    <div id="global-banner" class="banner" hidden role="status"></div>
 
-      <div class="stage">
-        <div class="stage-head">
-          <h1 id="loop-name">Loading…</h1>
-          <p id="loop-summary" class="lede"></p>
+    <!-- Public shared proof page (/runs/shr_...) -->
+    <section id="share-view" class="share-view" hidden>
+      <div class="share-head">
+        <div>
+          <p class="eyebrow">Verified RSI Proof</p>
+          <h1>Holdout Optimization Report</h1>
         </div>
-
-        <form id="toolbar" class="toolbar">
-          <label id="budget-field">Versions to try
-            <input id="budget" type="number" min="2" max="100" step="1" value="24" required>
-          </label>
-          <label id="seed-field">Seed
-            <input id="seed" type="number" min="0" max="4294967295" step="1" value="13" required>
-          </label>
-          <label id="trials-field" hidden>Revisions to try
-            <input id="trials" type="number" min="1" max="10" step="1" value="3" required>
-          </label>
-          <label id="all-field" class="check" hidden><input id="all-loops" type="checkbox"> Test all three prompt loops</label>
-          <div class="toolbar-actions">
-            <button type="submit" class="primary" id="run">Run</button>
-            <button type="button" id="compare">Compare the three templates</button>
-            <button type="button" id="handoff" hidden>Copy a message for my assistant</button>
-            <button type="button" id="stop" hidden>Stop</button>
-            <button type="button" class="quiet" id="share">Copy link to this setup</button>
-          </div>
-        </form>
-        <div id="runbar" class="toolbar" hidden>
-          <div class="toolbar-actions">
-            <button type="button" class="primary" id="run-continue">Continue with my OpenRouter key</button>
-            <button type="button" id="run-stop" hidden>Stop</button>
-            <button type="button" id="run-copy">Copy link to this run</button>
-            <button type="button" class="danger" id="run-delete">Delete this run</button>
-            <a class="button quiet" id="run-new" href="/">Start a new run</a>
-          </div>
-        </div>
-        <div id="methodbar" class="toolbar" hidden>
-          <div class="toolbar-actions">
-            <button type="button" class="primary" id="method-run">Run the closest loop</button>
-            <a class="button" id="method-paper" rel="noopener" href="/">Read the paper</a>
-            <button type="button" class="quiet" id="method-back">Back to the templates</button>
-          </div>
-        </div>
-        <p id="stage-message" class="notice" role="status"></p>
-
-        <div class="canvas" id="canvas">
-          <svg class="ring" id="ring" viewBox="0 0 800 500" aria-hidden="true"></svg>
-          <div class="hub" id="hub" aria-live="polite">
-            <span class="hub-score" id="hub-score">–</span>
-            <span class="hub-label" id="hub-label">best training score</span>
-            <span class="hub-step" id="hub-step"></span>
-          </div>
-          <div id="nodes"></div>
-        </div>
-
-        <div class="inspector" id="inspector" aria-live="polite"></div>
+        <a href="/" class="btn primary">Optimize your own prompt &rarr;</a>
       </div>
-
-      <aside class="insights" aria-label="Live run">
-        <h2 id="insights-title">Live run</h2>
-        <p id="headline" class="headline">Run the loop to see how it searches.</p>
-        <dl class="stats" id="stats"></dl>
-        <div id="verdicts" class="verdicts" hidden></div>
-        <svg id="plot" class="plot" viewBox="0 0 420 220" role="img" aria-label="Training score of each version, in the order tried"></svg>
-        <ul class="legend" id="legend"></ul>
-        <h3 id="version-title">Version</h3>
-        <p id="version-meta" class="hint"></p>
-        <pre id="version-text" tabindex="0"></pre>
-        <ol class="feed" id="feed" aria-label="What happened, newest first"></ol>
-        <details class="fold" id="script-fold" hidden>
-          <summary>Do the same from a script</summary>
-          <pre id="api-call" tabindex="0"></pre>
-        </details>
-      </aside>
+      <div id="share-card" class="card"></div>
     </section>
 
-    <section class="wide measured" id="measured">
-      <h2>Measured, not claimed</h2>
-      <p class="lede" id="measured-lede">Loading the results…</p>
-      <div class="table-scroll"><table class="bench" id="bench-table"></table></div>
-      <details class="fold" id="bench-tasks">
-        <summary>Results by task</summary>
-        <div class="table-scroll"><table class="bench" id="bench-task-table"></table></div>
-      </details>
-      <p class="hint" id="bench-note"></p>
-    </section>
+    <!-- Main application -->
+    <div id="workspace-app">
+      <!-- Zero-friction onboarding bar -->
+      <section id="onboarding" class="onboarding card">
+        <div class="onboarding-copy">
+          <h1>Optimize any prompt with real holdout proof.</h1>
+          <p>Run reflective, evolutionary, or meta-revising loops across fast target models and flagship proposers &mdash; from your chat (MCP), REST API, or right here.</p>
+        </div>
+        <div class="onboarding-actions">
+          <form id="signup-form" class="inline-form">
+            <input id="signup-email" type="email" placeholder="Email (optional for quickstart)" autocomplete="email">
+            <button id="signup-btn" type="submit" class="btn primary">Start free (<span id="trial-amount">$0.50</span> credit) &rarr;</button>
+          </form>
+          <form id="connect-form" class="inline-form secondary-connect" autocomplete="off">
+            <input id="api-key-input" type="password" placeholder="Already have a key? Paste rsi_..." spellcheck="false" autocomplete="off">
+            <button type="submit" class="btn ghost">Connect</button>
+          </form>
+        </div>
+      </section>
 
-    <section class="wide gallery" id="gallery">
-      <h2>Gallery of self-improvement loops</h2>
-      <p class="lede">Published methods and the loops you can run here, each described by the same five parts so you can compare them directly. Pick two to see exactly where they differ, or open one on the canvas.</p>
-      <p class="hint" id="gallery-meta"></p>
-      <div class="filters" id="filters" aria-label="Filter the gallery"></div>
-      <p id="gallery-count" class="hint" role="status"></p>
-      <div id="compare-panel" class="compare-panel" hidden>
-        <div class="compare-head">
-          <h3 id="compare-title">Compare</h3>
-          <button type="button" class="quiet" id="compare-clear">Clear</button>
+      <!-- One-time newly created key callout -->
+      <section id="new-key-card" class="card key-callout" hidden>
+        <div class="key-callout-row">
+          <div>
+            <strong>Your API key is ready (shown once &mdash; save it for Chat / MCP / API):</strong>
+            <code id="new-key-value" class="key-code"></code>
+          </div>
+          <div class="btn-row">
+            <button id="copy-new-key" type="button" class="btn primary small">Copy key</button>
+            <button id="dismiss-new-key" type="button" class="btn ghost small">Dismiss</button>
+          </div>
         </div>
-        <div class="table-scroll"><table class="diff" id="compare-table"></table></div>
-      </div>
-      <div class="gallery-grid" id="gallery-grid"></div>
-    </section>
+      </section>
 
-    <section class="wide assistant" id="assistant">
-      <div class="assistant-copy">
-        <h2>Let your assistant drive</h2>
-        <p>Everything on the canvas is also an API written for AI assistants. Say what you want and let it do the runs.</p>
-        <ul class="asks">
-          <li><button type="button" class="ask" data-ask="Go to {origin}/llms.txt and follow it. Run the archive-prompt loop with a budget of 30 versions and tell me how the winning prompt differs from the starting one.">“Run the archive loop with a budget of 30 and tell me what changed.”</button></li>
-          <li><button type="button" class="ask" data-ask="Go to {origin}/llms.txt and follow it. Compare all the no-model loops on the built-in task at the same budget and seed, and tell me which one I should use and why.">“Compare all the loops and tell me which one to use.”</button></li>
-          <li><button type="button" class="ask" data-ask="Go to {origin}/llms.txt and follow it. Improve the prompt I give you next by testing every loop on it with my labelled cases, then tell me exactly which prompt to adopt, with the holdout scores and p-value.">“Test every loop on my prompt and tell me exactly what to change.”</button></li>
-        </ul>
-        <p id="ask-note" class="hint" role="status">Select a request to copy a ready-made message.</p>
-      </div>
-      <div class="assistant-how">
-        <h3>Connect it once</h3>
-        <p>Add this address as a custom connector. It needs no sign-in.</p>
-        <div class="copy-line">
-          <code id="mcp-url"></code>
-          <button type="button" id="copy-mcp">Copy</button>
+      <!-- TAB 1: OPTIMIZE -->
+      <section id="tab-optimize" class="tab-panel">
+        <div class="split-grid">
+          <form id="optimize-form" class="card form-panel">
+            <div class="panel-head">
+              <div>
+                <h2>Configure optimization</h2>
+                <p class="muted">Optimizers learn on training cases only. Holdout cases verify the winner blindly.</p>
+              </div>
+              <div class="preset-row" aria-label="Presets">
+                <button type="button" class="chip" data-preset="router">Ticket Router</button>
+                <button type="button" class="chip" data-preset="json">JSON Extractor</button>
+                <button type="button" class="chip" data-preset="rubric">Rubric Reply</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="prompt-input">Starting prompt</label>
+                <label class="toggle-inline">
+                  <input id="chain-toggle" type="checkbox"> Multi-step chain (2&ndash;4 steps)
+                </label>
+              </div>
+              <textarea id="prompt-input" rows="4" spellcheck="false" placeholder="Write or paste the system prompt you want to improve..."></textarea>
+              <textarea id="steps-input" rows="5" spellcheck="false" hidden placeholder='[{"name":"extract","text":"..."},{"name":"answer","text":"..."}]'></textarea>
+            </div>
+
+            <div class="router-grid">
+              <div class="field">
+                <label for="optimizer-select">Optimizer</label>
+                <select id="optimizer-select"></select>
+              </div>
+              <div class="field">
+                <label for="target-model-select">Target model <span class="muted">(runs prompt)</span></label>
+                <select id="target-model-select"></select>
+              </div>
+              <div class="field">
+                <label for="proposer-model-select">Proposer model <span class="muted">(writes edits)</span></label>
+                <select id="proposer-model-select"></select>
+              </div>
+            </div>
+            <p id="optimizer-desc" class="hint"></p>
+
+            <div class="router-grid four-col">
+              <div class="field">
+                <label for="objective-select">Scoring objective</label>
+                <select id="objective-select"></select>
+              </div>
+              <div class="field">
+                <label for="budget-usd">Max budget ($)</label>
+                <input id="budget-usd" type="number" min="0" max="100" step="0.05" value="0.25" required>
+              </div>
+              <div class="field">
+                <label for="max-trials">Search trials</label>
+                <input id="max-trials" type="number" min="1" max="25" step="1" value="4" required>
+              </div>
+              <div class="field">
+                <label for="holdout-repeats">Holdout repeats</label>
+                <input id="holdout-repeats" type="number" min="1" max="5" step="1" value="1" required>
+              </div>
+            </div>
+
+            <!-- Rubric & checks builder -->
+            <div id="rubric-box" class="subcard" hidden>
+              <div class="label-row">
+                <strong>Rubric &amp; deterministic checks <span class="muted">(no expected output required)</span></strong>
+              </div>
+              <div class="field">
+                <label for="rubric-criteria">Pass/fail criteria <span class="muted">(one per line, optional)</span></label>
+                <textarea id="rubric-criteria" rows="3" placeholder="Directly addresses the user's issue&#10;Gives one concrete next step"></textarea>
+              </div>
+              <div class="router-grid three-col">
+                <div class="field">
+                  <label for="rubric-max-words">Max words</label>
+                  <input id="rubric-max-words" type="number" min="1" max="2000" placeholder="e.g. 60">
+                </div>
+                <div class="field">
+                  <label for="rubric-must-include">Must include <span class="muted">(comma-sep)</span></label>
+                  <input id="rubric-must-include" type="text" placeholder="e.g. next step">
+                </div>
+                <div class="field">
+                  <label for="rubric-must-not">Forbidden <span class="muted">(comma-sep)</span></label>
+                  <input id="rubric-must-not" type="text" placeholder="e.g. guarantee, promise">
+                </div>
+              </div>
+              <div class="router-grid two-col">
+                <label class="toggle-inline">
+                  <input id="rubric-require-json" type="checkbox"> Require valid JSON object
+                </label>
+                <div class="field">
+                  <input id="rubric-json-keys" type="text" placeholder="Required JSON keys (comma-sep)">
+                </div>
+              </div>
+            </div>
+
+            <!-- Judge rubric / JSON fields / Number tolerance -->
+            <div id="extra-scoring-box" class="subcard" hidden>
+              <div id="judge-rubric-wrap" class="field" hidden>
+                <label for="judge-rubric">Model judge rubric</label>
+                <input id="judge-rubric" type="text" placeholder="Correct, complete, and concise">
+              </div>
+              <div id="json-fields-wrap" class="field" hidden>
+                <label for="json-fields">JSON fields to score <span class="muted">(optional, comma-sep)</span></label>
+                <input id="json-fields" type="text" placeholder="category, urgent">
+              </div>
+              <div id="number-tol-wrap" class="field" hidden>
+                <label for="number-tolerance">Allowed numeric tolerance</label>
+                <input id="number-tolerance" type="number" min="0" step="0.01" placeholder="0">
+              </div>
+            </div>
+
+            <!-- AI Test Drafter -->
+            <details class="drawer" id="draft-drawer">
+              <summary>
+                <span>No test cases yet? Draft them automatically</span>
+                <span class="muted">1 model call</span>
+              </summary>
+              <div class="drawer-body">
+                <div class="field">
+                  <label for="draft-goal">What should a great output look like?</label>
+                  <input id="draft-goal" type="text" placeholder="e.g. Route billing vs account tickets accurately, even with misleading keywords">
+                </div>
+                <div class="field">
+                  <label for="draft-failures">Optional failing examples <span class="muted">(one per line)</span></label>
+                  <textarea id="draft-failures" rows="2" placeholder="'The billing page logs me out' was routed to billing instead of account"></textarea>
+                </div>
+                <button id="draft-btn" type="button" class="btn secondary small">Draft train &amp; holdout tests</button>
+                <span id="draft-status" class="hint"></span>
+              </div>
+            </details>
+
+            <!-- Train & Holdout cases -->
+            <details class="drawer" id="cases-drawer" open>
+              <summary>
+                <span>Training &amp; holdout test cases</span>
+                <span id="cases-count" class="muted"></span>
+              </summary>
+              <div class="drawer-body cases-grid">
+                <div class="field">
+                  <label for="train-input">Train cases <span class="muted">(seen by optimizer)</span></label>
+                  <textarea id="train-input" rows="6" spellcheck="false"></textarea>
+                </div>
+                <div class="field">
+                  <label for="holdout-input">Holdout cases <span class="muted">(blind verification, min 6)</span></label>
+                  <textarea id="holdout-input" rows="6" spellcheck="false"></textarea>
+                </div>
+              </div>
+            </details>
+
+            <div class="submit-row">
+              <button id="run-btn" type="submit" class="btn primary large">Run optimization &rarr;</button>
+              <span id="run-hint" class="hint"></span>
+            </div>
+            <p id="form-error" class="error-text" hidden role="alert"></p>
+          </form>
+
+          <!-- Right Column: Proof & Live Status -->
+          <section class="card result-panel" aria-live="polite">
+            <div class="panel-head">
+              <div>
+                <h2>Holdout proof &amp; diff</h2>
+                <p id="result-subtitle" class="muted">Submit a prompt to compare baseline vs. evolved winner on unseen cases.</p>
+              </div>
+              <div id="result-actions" class="btn-row" hidden>
+                <button id="copy-winner-btn" type="button" class="btn primary small">Copy winner</button>
+                <button id="copy-share-btn" type="button" class="btn ghost small">Share link</button>
+                <button id="cancel-btn" type="button" class="btn danger small" hidden>Cancel</button>
+              </div>
+            </div>
+
+            <div id="result-empty" class="empty-box">
+              <p class="empty-title">Ready to optimize</p>
+              <p class="muted">Pick a preset or paste your prompt, choose your target &amp; proposer model, and click <strong>Run optimization</strong>. You will get an objective before/after holdout score, p-value, concrete fixed cases, and exact prompt diff.</p>
+            </div>
+
+            <div id="result-live" hidden>
+              <div class="status-strip">
+                <span id="run-state-badge" class="pill"></span>
+                <span id="run-stage-text" class="muted"></span>
+                <span id="run-meta-id" class="mono muted"></span>
+              </div>
+              <p id="run-error-box" class="error-text" hidden></p>
+
+              <div id="proof-summary" hidden>
+                <div class="verdict-banner" id="verdict-banner">
+                  <strong id="verdict-title"></strong>
+                  <p id="verdict-note"></p>
+                </div>
+                <div class="metrics-row">
+                  <div class="metric-card">
+                    <span class="metric-label">Baseline holdout</span>
+                    <strong id="m-baseline">&mdash;</strong>
+                  </div>
+                  <div class="metric-card">
+                    <span class="metric-label">Winner holdout</span>
+                    <strong id="m-candidate">&mdash;</strong>
+                  </div>
+                  <div class="metric-card">
+                    <span class="metric-label">Significance</span>
+                    <strong id="m-pvalue">&mdash;</strong>
+                  </div>
+                  <div class="metric-card">
+                    <span class="metric-label">Run cost</span>
+                    <strong id="m-cost">&mdash;</strong>
+                  </div>
+                </div>
+                <p id="m-routing" class="hint"></p>
+
+                <div class="result-block">
+                  <h3>Winning prompt</h3>
+                  <pre id="winner-text" class="code-box"></pre>
+                </div>
+
+                <div id="diff-block" class="result-block" hidden>
+                  <h3>Prompt diff</h3>
+                  <pre id="diff-view" class="diff-box"></pre>
+                </div>
+
+                <div id="fixed-block" class="result-block" hidden>
+                  <h3>Holdout cases fixed</h3>
+                  <div id="fixed-list" class="case-cards"></div>
+                </div>
+
+                <div id="regressed-block" class="result-block" hidden>
+                  <h3>Holdout regressions</h3>
+                  <div id="regressed-list" class="case-cards"></div>
+                </div>
+
+                <details class="drawer">
+                  <summary><span>Search trials &amp; raw JSON</span></summary>
+                  <div class="drawer-body">
+                    <pre id="trials-json" class="code-box small-code"></pre>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </section>
         </div>
-        <h3>Or point it at the instructions</h3>
-        <p>One page explains every loop and call.</p>
-        <div class="copy-line">
-          <code id="guide-url"></code>
-          <a id="guide-link" href="/llms.txt">Open</a>
+      </section>
+
+      <!-- TAB 2: CHAT, MCP & API -->
+      <section id="tab-connect" class="tab-panel" hidden>
+        <div class="connect-grid">
+          <div class="card">
+            <p class="eyebrow">01 / Chat Assistants &amp; Coding Agents</p>
+            <h2>Connect via MCP (Streamable HTTP)</h2>
+            <p class="muted">Use RSI Library directly inside Claude, ChatGPT, Cursor, Claude Code, or Antigravity. Just ask your assistant: <em>&ldquo;Optimize this prompt for Gemini Flash with a $0.25 cap.&rdquo;</em></p>
+            <div class="copy-bar">
+              <code id="mcp-endpoint-code"></code>
+              <button type="button" class="btn ghost small copy-target" data-copy="mcp-endpoint-code">Copy URL</button>
+            </div>
+            <h3>MCP client config (with your API key)</h3>
+            <pre id="mcp-config-snippet" class="code-box"></pre>
+            <button type="button" class="btn secondary small copy-target" data-copy="mcp-config-snippet">Copy MCP config</button>
+          </div>
+
+          <div class="card">
+            <p class="eyebrow">02 / Paste Into Any Chat</p>
+            <h2>Zero-install chat prompt</h2>
+            <p class="muted">Don't want to configure MCP? Paste this into any web chat or agent that can call URLs:</p>
+            <pre id="chat-prompt-snippet" class="code-box"></pre>
+            <button type="button" class="btn secondary small copy-target" data-copy="chat-prompt-snippet">Copy prompt</button>
+            <p class="hint">Agent spec: <a href="/llms.txt" target="_blank" rel="noopener">/llms.txt</a></p>
+          </div>
+
+          <div class="card full-span">
+            <p class="eyebrow">03 / Direct REST API</p>
+            <h2>One endpoint: <code>POST /v1/optimize</code></h2>
+            <p class="muted">Swap optimizers (<code>auto</code>, <code>reflect-v1</code>, <code>evolve-v1</code>, <code>self-revise-v1</code>, <code>oneshot-v1</code>) and target/proposer models with one unified schema and prepaid balance.</p>
+            <pre id="curl-snippet" class="code-box"></pre>
+            <button type="button" class="btn secondary small copy-target" data-copy="curl-snippet">Copy curl</button>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- TAB 3: RUN HISTORY -->
+      <section id="tab-history" class="tab-panel" hidden>
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <h2>Recent optimization runs</h2>
+              <p class="muted">Click any run to inspect its holdout proof, prompt diff, and fixed cases.</p>
+            </div>
+            <button id="refresh-history-btn" type="button" class="btn ghost small">Refresh</button>
+          </div>
+          <div id="history-list" class="history-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CREDITS & BILLING -->
+      <section id="tab-billing" class="tab-panel" hidden>
+        <div class="billing-grid">
+          <div class="card">
+            <h2>Credit balance</h2>
+            <p class="muted">Prepaid credits cover all underlying OpenRouter model calls and optimization search with hard per-job caps. Credits never expire.</p>
+            <div class="metrics-row three-col">
+              <div class="metric-card">
+                <span class="metric-label">Remaining</span>
+                <strong id="b-remaining">&mdash;</strong>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Spent</span>
+                <strong id="b-spent">&mdash;</strong>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Total credited</span>
+                <strong id="b-limit">&mdash;</strong>
+              </div>
+            </div>
+            <p id="b-workspace" class="hint mono"></p>
+          </div>
+
+          <div class="card">
+            <h2>Top up credits (Stripe Checkout)</h2>
+            <p id="billing-mode-note" class="muted"></p>
+            <div id="packs-grid" class="packs-grid"></div>
+            <p id="billing-message" class="hint" role="status"></p>
+          </div>
+
+          <div class="card full-span">
+            <h2>Payment history</h2>
+            <div id="payments-list" class="history-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <footer class="wide foot">
-    <span>RSI Library</span>
-    <span>Unfinished runs are kept for 14 days after their last step, finished runs for 90 days, and you can delete a run from its page. <a href="/llms.txt">Agent instructions</a>, <a href="/api/catalog">loop catalog</a>, <a href="/jobs">hosted jobs</a>, <a href="https://github.com/abdulrahimiqbal/rsi-library/blob/main/CONTRIBUTING.md" rel="noopener">contributing</a>.</span>
+  <footer class="shell footer">
+    <span>RSI Library &mdash; OpenRouter for Self-Improving Prompts</span>
+    <span>
+      <a href="/llms.txt">llms.txt</a> &middot;
+      <a href="/public/info">Catalog JSON</a> &middot;
+      <a href="https://github.com/abdulrahimiqbal/rsi-library" target="_blank" rel="noopener">GitHub</a>
+    </span>
   </footer>
 </body>
 </html>

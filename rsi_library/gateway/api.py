@@ -1,10 +1,11 @@
-"""Authenticated HTTP interface to the RSI job queue."""
+"""Unified HTTP API, Streamable HTTP MCP endpoint, and Stripe webhook server."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -13,45 +14,39 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from urllib.parse import parse_qs, urlsplit
 
-from . import lab as lab_module, mcp
-from .lab import RETENTION_TEXT, Lab, with_base
-from .methods import catalog as method_catalog, evidence_policy, validate_request
-from .providers import Model
-from .routing import Adapter, choose
-from .store import MAX_COST_MICROUSD, Conflict, Store, StoreError
+from . import mcp
+from .billing import BillingError, StripeBilling, get_pack, parse_completed_checkout, public_packs
+from .methods import draft_tests, evidence_policy, objectives as method_objectives, validate_request
+from .providers import Model, ProviderError
+from .routing import Adapter, choose, pick_proposer_model
+from .store import BudgetExceeded, Conflict, InvalidInput, Store, StoreError
 
 
 _ASSETS = {
     "/": ("index.html", "text/html"),
-    "/jobs": ("jobs.html", "text/html"),
-    "/site.css": ("site.css", "text/css"),
-    "/lab.js": ("lab.js", "text/javascript"),
-    "/jobs.js": ("jobs.js", "text/javascript"),
-    "/runner.js": ("runner.js", "text/javascript"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/styles.css": ("styles.css", "text/css"),
     "/og.png": ("og.png", "image/png"),
 }
 _PAGE_CSP = (
-    "default-src 'self'; connect-src 'self' https://openrouter.ai; img-src 'self' data:; worker-src 'self'; "
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
     "base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
 )
-# The worker that runs a visitor's JavaScript functions may evaluate code but reach nothing.
-_RUNNER_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'"
-_FONT_PATH = re.compile(r"/fonts/([a-z0-9-]{1,64}\.woff2)")
-_RUN_PATH = re.compile(r"/api/runs/(run_[A-Za-z0-9_-]{16,40})(/work)?")
-_RUN_PAGE = re.compile(r"/runs/(run_[A-Za-z0-9_-]{16,40})")
 _STATIC: dict[str, tuple[bytes, str]] = {}
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?")
 _GUIDE_PATHS = {"/llms.txt", "/agents.md", "/AGENTS.md"}
-_JOB_PATH = re.compile(r"/v1/jobs/(job_[a-f0-9]{32})(/cancel)?")
-_REQUEST_PATH = re.compile(r"/v1/operator/access-requests/(req_[a-f0-9]{32})/(approve|decline)")
+_JOB_PATH = re.compile(r"/v1/(?:jobs|runs)/(job_[a-f0-9]{32})(/cancel)?")
+_SHARE_API_PATH = re.compile(r"/v1/share/(shr_[a-f0-9]{32})")
+_SHARE_PAGE_PATH = re.compile(r"/runs/(shr_[a-f0-9]{32})")
 _IDEMPOTENCY = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _MAX_BODY = 160 * 1024
-_MAX_ACCESS_BODY = 8 * 1024
+_MAX_SIGNUP_BODY = 8 * 1024
+_MAX_WEBHOOK_BODY = 256 * 1024
 _LIMIT = 32
+_SYNC_WAIT_SECONDS = 25.0
 
 
 def _static(filename: str) -> tuple[bytes, str]:
-    """A packaged static file and its entity tag, read once per process."""
     cached = _STATIC.get(filename)
     if cached is None:
         data = files("rsi_library.gateway").joinpath("static").joinpath(filename).read_bytes()
@@ -60,8 +55,6 @@ def _static(filename: str) -> tuple[bytes, str]:
 
 
 class _RateLimit:
-    """Allow a few events per client and per window, plus a total, in this process."""
-
     def __init__(self, per_client: int, total: int, window_seconds: float):
         self.per_client, self.total, self.window = per_client, total, window_seconds
         self._clients: dict[str, deque[float]] = {}
@@ -85,16 +78,30 @@ class _RateLimit:
             return True
 
 
-def _summary(job: dict) -> dict:
+def _with_share_url(job: dict, base: str) -> dict:
+    share_id = job.get("share_id")
+    if share_id:
+        return {**job, "share_url": f"{base}/runs/{share_id}"}
+    return job
+
+
+def _summary(job: dict, base: str) -> dict:
     request, result = job["request"], job["result"]
-    request_summary = {field: request[field] for field in ("method", "model", "budget", "data_policy", "_routing") if field in request}
+    request_summary = {
+        field: request[field]
+        for field in ("method", "model", "proposer_model", "objective", "budget", "data_policy", "_routing")
+        if field in request
+    }
     request_summary["artifact"] = {"type": request["artifact"]["type"]}
     result_summary = None if result is None else {
-        field: result[field] for field in ("method", "baseline_holdout", "candidate_holdout", "accepted", "routing") if field in result
+        field: result[field]
+        for field in ("method", "baseline_holdout", "candidate_holdout", "accepted", "routing")
+        if field in result
     }
     if result_summary is not None and isinstance(result.get("evidence"), dict):
         result_summary["verdict"] = result["evidence"].get("verdict")
-    return {**job, "request": request_summary, "result": result_summary}
+        result_summary["p_value"] = result["evidence"].get("p_value")
+    return _with_share_url({**job, "request": request_summary, "result": result_summary}, base)
 
 
 class Gateway(ThreadingHTTPServer):
@@ -104,23 +111,21 @@ class Gateway(ThreadingHTTPServer):
     def __init__(
         self, host: str, port: int, store: Store, adapters: dict[str, Adapter],
         models: dict[str, Model], evidence: list[dict], *,
-        operator_workspace: str | None = None, access_requests: bool = False,
-        trust_proxy: bool = False, default_spend_microusd: int = 1_000_000,
+        operator_workspace: str | None = None,
+        trust_proxy: bool = False,
+        free_trial_microusd: int = 500_000,
+        billing: StripeBilling | None = None,
     ):
         self.store = store
         self.adapters = adapters
         self.models = models
         self.evidence = evidence
-        # The workspace whose write keys may review access requests and see site-wide usage.
         self.operator_workspace = operator_workspace
-        self.access_requests = access_requests
         self.trust_proxy = trust_proxy
-        self.default_spend_microusd = default_spend_microusd
-        self.request_limit = _RateLimit(per_client=3, total=60, window_seconds=3600)
-        # Public loops: generous for stepping through a run, tighter for starting new ones.
-        self.lab = Lab(store.path.with_name("lab.db"))
-        self.lab_limit = _RateLimit(per_client=1500, total=30_000, window_seconds=3600)
-        self.lab_start_limit = _RateLimit(per_client=40, total=1500, window_seconds=3600)
+        self.free_trial_microusd = free_trial_microusd
+        self.billing = billing if billing is not None else StripeBilling.from_env()
+        self.signup_limit = _RateLimit(per_client=10, total=200, window_seconds=3600)
+        self.mcp_limit = _RateLimit(per_client=300, total=10_000, window_seconds=3600)
         self.slots = threading.BoundedSemaphore(_LIMIT)
         super().__init__((host, port), Handler)
 
@@ -147,23 +152,26 @@ class Gateway(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     server: Gateway
-    server_version = "RSI Gateway"
+    server_version = "RSI Library"
     sys_version = ""
 
     def setup(self) -> None:
         super().setup()
-        self.connection.settimeout(10)
+        self.connection.settimeout(40)
 
     def log_message(self, format, *args) -> None:
-        # Avoid logging request URLs, credentials, or submitted artifacts.
         pass
 
     def _secure(self) -> bool:
         return self.server.trust_proxy and self.headers.get("X-Forwarded-Proto", "https").split(",")[0].strip() == "https"
 
+    def _cors_allowed(self) -> bool:
+        path = urlsplit(self.path).path
+        return path in _GUIDE_PATHS or path in ("/mcp", "/public/info", "/v1/public/catalog", "/v1/signup") or path.startswith("/v1/share/")
+
     def _write(
         self, status: int, data: bytes, media_type: str, *, cache: str = "no-store", etag: str | None = None,
-        csp: str = _PAGE_CSP, noindex: bool = False,
+        noindex: bool = False,
     ) -> None:
         self.send_response(status)
         binary = media_type.startswith(("font/", "image/"))
@@ -174,15 +182,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        # The homepage can call OpenRouter directly with a key that stays in the visitor's browser.
-        self.send_header("Content-Security-Policy", csp)
+        self.send_header("Content-Security-Policy", _PAGE_CSP)
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         if self._secure():
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         if noindex:
             self.send_header("X-Robots-Tag", "noindex")
-        if self._open_api():
+        if self._cors_allowed():
             self.send_header("Access-Control-Allow-Origin", "*")
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
@@ -191,7 +198,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _asset(self, filename: str, media_type: str, *, status: int = 200, noindex: bool = False) -> None:
         data, etag = _static(filename)
-        # Revalidate pages and scripts on every visit so a deploy shows at once; fonts never change.
         cache = "public, max-age=86400" if media_type.startswith("image/") else "no-cache"
         if status == 200 and etag in (self.headers.get("If-None-Match") or ""):
             self.send_response(304)
@@ -199,23 +205,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", cache)
             self.end_headers()
             return
-        self._write(
-            status, data, media_type, cache=cache, etag=etag if status == 200 else None,
-            csp=_RUNNER_CSP if filename == "runner.js" else _PAGE_CSP, noindex=noindex,
-        )
+        self._write(status, data, media_type, cache=cache, etag=etag if status == 200 else None, noindex=noindex)
 
-    def _json(self, status: int, payload: dict) -> None:
-        self._write(status, json.dumps(payload, allow_nan=False).encode(), "application/json")
+    def _json(self, status: int, payload: dict, *, noindex: bool = False) -> None:
+        self._write(status, json.dumps(payload, allow_nan=False).encode(), "application/json", noindex=noindex)
 
-    def _error(self, status: int, detail: str) -> None:
-        self._json(status, {"error": detail})
+    def _error(self, status: int, detail: str, **extra) -> None:
+        self._json(status, {"error": detail, **extra})
 
-    def _identity(self, write: bool) -> dict | None:
+    def _bearer_token(self) -> str | None:
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1 or not auth[0].startswith("Bearer ") or not 20 <= len(auth[0]) <= 256:
-            self._error(401, "Use a workspace API key in the Authorization header.")
             return None
-        identity = self.server.store.authenticate(auth[0][7:])
+        return auth[0][7:].strip()
+
+    def _identity(self, write: bool) -> dict | None:
+        token = self._bearer_token()
+        if not token:
+            self._error(401, "Provide a workspace API key in Authorization: Bearer rsi_... or create one via POST /v1/signup.")
+            return None
+        identity = self.server.store.authenticate(token)
         if identity is None:
             self._error(401, "The workspace API key is invalid or revoked.")
             return None
@@ -226,7 +235,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _client(self) -> str:
         if self.server.trust_proxy:
-            # Behind the hosting edge, the client's address arrives in a forwarding header.
             forwarded = self.headers.get("X-Real-IP") or (self.headers.get("X-Forwarded-For") or "").split(",")[0]
             if forwarded.strip():
                 return forwarded.strip()[:64]
@@ -235,27 +243,26 @@ class Handler(BaseHTTPRequestHandler):
     def _operator(self, identity: dict) -> bool:
         return self.server.operator_workspace is not None and identity["workspace_id"] == self.server.operator_workspace
 
-    def _open_api(self) -> bool:
-        # Keyless routes carry no credentials, so any origin may read them.
-        path = urlsplit(self.path).path
-        return path.startswith("/api/") or path == "/mcp" or path in _GUIDE_PATHS
-
     def _base(self) -> str:
         host = self.headers.get("Host", "")
         if not _HOST.fullmatch(host):
             host = f"127.0.0.1:{self.server.server_port}"
         return f"{'https' if self._secure() else 'http'}://{host}"
 
-    def _raw_json(self, limit: int = _MAX_BODY) -> object:
+    def _raw_bytes(self, limit: int = _MAX_BODY) -> bytes:
         lengths = self.headers.get_all("Content-Length", [])
         if len(lengths) != 1 or not lengths[0].isdigit() or self.headers.get("Transfer-Encoding"):
-            raise ValueError("Provide a valid JSON content length.")
+            raise ValueError("Provide a valid Content-Length header.")
         length = int(lengths[0])
         if not 0 < length <= limit:
-            raise ValueError(f"The JSON request must be smaller than {limit // 1024} KiB.")
+            raise ValueError(f"The request body must be smaller than {limit // 1024} KiB.")
+        return self.rfile.read(length)
+
+    def _raw_json(self, limit: int = _MAX_BODY) -> object:
+        data = self._raw_bytes(limit)
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Send the request as application/json.")
-        return json.loads(self.rfile.read(length))
+        return json.loads(data)
 
     def _body(self, limit: int = _MAX_BODY) -> dict:
         payload = self._raw_json(limit)
@@ -264,19 +271,16 @@ class Handler(BaseHTTPRequestHandler):
         return payload
 
     def do_OPTIONS(self) -> None:
-        if not self._open_api():
+        if not self._cors_allowed():
             self._error(404, "Route not found.")
             return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Idempotency-Key, Mcp-Protocol-Version, Mcp-Session-Id")
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Length", "0")
         self.end_headers()
-
-    def do_DELETE(self) -> None:
-        self._handle(write=True, delete=True)
 
     def do_GET(self) -> None:
         self._handle(write=False)
@@ -284,16 +288,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._handle(write=True)
 
-    def _handle(self, *, write: bool, delete: bool = False) -> None:
+    def _handle(self, *, write: bool) -> None:
         try:
-            if delete:
-                self._delete()
-            else:
-                self._dispatch(write=write)
+            self._dispatch(write=write)
         except Conflict as exc:
             self._error(409, str(exc))
-        except (ValueError, RecursionError) as exc:
+        except BudgetExceeded as exc:
+            self._error(402, str(exc), billing_url=f"{self._base()}/#billing", packs=public_packs())
+        except (InvalidInput, ValueError, RecursionError) as exc:
             self._error(400, str(exc) if not isinstance(exc, RecursionError) else "The request is nested too deeply.")
+        except BillingError as exc:
+            self._error(503, str(exc))
+        except ProviderError as exc:
+            self._error(502, str(exc))
         except TimeoutError:
             self._error(408, "The request timed out.")
         except (StoreError, sqlite3.Error):
@@ -301,35 +308,206 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
-    def _delete(self) -> None:
-        match = _RUN_PATH.fullmatch(urlsplit(self.path).path)
-        if not match or match[2]:
-            self._error(405, "Only a run can be deleted: DELETE /api/runs/<run id>.")
-        elif not self._limited():
-            if self.server.lab.delete(match[1]):
-                self._json(200, {"id": match[1], "deleted": True})
-            else:
-                self._error(404, "Unknown run. " + RETENTION_TEXT)
-
     def _wants_page(self) -> bool:
         return "text/html" in (self.headers.get("Accept") or "")
+
+    def _public_catalog_payload(self) -> dict:
+        base = self._base()
+        return {
+            "mode": self.server.mode,
+            "stripe_enabled": self.server.billing.enabled,
+            "free_trial_microusd": self.server.free_trial_microusd,
+            "optimizers": [
+                {"id": "auto", "name": "Auto route", "description": "Pick the best optimizer for your artifact, budget, and measured benchmarks.", "artifact_types": ["prompt", "prompt-chain"]},
+                *[adapter.metadata for adapter in self.server.adapters.values()],
+            ],
+            "methods": [adapter.metadata for adapter in self.server.adapters.values()],
+            "models": [model.public() for model in self.server.models.values()],
+            "objectives": method_objectives(),
+            "evidence_policy": evidence_policy(),
+            "credit_packs": public_packs(),
+            "mcp_url": f"{base}/mcp",
+            "guide_url": f"{base}/llms.txt",
+        }
+
+    def _wait_for_job(self, workspace_id: str, job_id: str, timeout: float = _SYNC_WAIT_SECONDS) -> dict:
+        deadline = time.monotonic() + timeout
+        current = self.server.store.get(workspace_id, job_id)
+        while current is not None and current["state"] in ("queued", "running", "cancel_requested"):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
+            current = self.server.store.get(workspace_id, job_id)
+        return current or {}
+
+    def _submit_optimization(self, workspace_id: str, raw_payload: dict, *, idempotency_key: str | None = None, wait: bool = False) -> tuple[int, dict]:
+        body = dict(raw_payload)
+        if "wait" in body:
+            wait = bool(body.pop("wait"))
+        request = validate_request(body, extra_method_ids=self.server.adapters.keys())
+        store = self.server.store
+        if idempotency_key is not None:
+            previous = store.find_submission(workspace_id, idempotency_key, request)
+            if previous is not None:
+                return 200, _with_share_url(previous, self._base())
+        route = choose(request, self.server.adapters, self.server.models, self.server.evidence)
+        needed = route["reserved_per_call_microusd"]
+        if needed > 0:
+            ws_usage = store.usage(workspace_id)
+            if ws_usage["remaining_microusd"] < needed:
+                raise BudgetExceeded(
+                    f"Insufficient credits (${ws_usage['remaining_microusd'] / 1_000_000:.2f} remaining). "
+                    "Top up your balance to run this optimization."
+                )
+        request["_routing"] = route
+        submitted = store.submit(workspace_id, request, idempotency_key)
+        if wait:
+            submitted = self._wait_for_job(workspace_id, submitted["id"])
+            status = 200 if submitted.get("state") in ("succeeded", "failed", "cancelled") else 202
+            return status, _with_share_url(submitted, self._base())
+        return 202, _with_share_url(submitted, self._base())
+
+    def _run_draft_tests(self, workspace_id: str, payload: dict) -> dict:
+        requested_model = payload.get("proposer_model") or payload.get("model")
+        model = pick_proposer_model(self.server.models, requested=requested_model)
+        store = self.server.store
+
+        def complete(stage: str, messages: list[dict[str, str]]) -> str:
+            model.check_input(messages)
+            charge_id = store.reserve_direct(workspace_id, model.reservation, stage)
+            try:
+                reply = model.complete(stage, messages, model.timeout_seconds, dispatch_id=charge_id)
+            except Exception:
+                store.settle_direct(charge_id, None)
+                raise
+            store.settle_direct(charge_id, reply.cost_microusd, provider_cost_microusd=reply.provider_cost_microusd)
+            if reply.text is None:
+                raise ProviderError("The model did not return drafted test cases.")
+            return reply.text
+
+        drafted = draft_tests(payload, complete)
+        return {**drafted, "model": model.id, "usage": store.usage(workspace_id)}
+
+    def _create_checkout(self, workspace_id: str, pack_id: object) -> dict:
+        pack = get_pack(pack_id)
+        base = self._base()
+        if self.server.billing.enabled:
+            info = self.server.store.workspace_info(workspace_id) or {}
+            session = self.server.billing.create_checkout(
+                workspace_id,
+                pack,
+                success_url=f"{base}/?billing=success&pack={pack.id}",
+                cancel_url=f"{base}/?billing=cancelled",
+                customer_email=info.get("email"),
+            )
+            return {**session, "mode": "stripe"}
+        if self.server.mode == "demo":
+            demo_session = "cs_demo_" + secrets.token_hex(12)
+            recorded = self.server.store.record_payment(
+                demo_session, workspace_id, pack.id, pack.amount_cents, pack.credit_microusd,
+            )
+            return {
+                "session_id": demo_session,
+                "checkout_url": f"{base}/?billing=demo_credited&pack={pack.id}",
+                "pack": pack.public(),
+                "mode": "demo",
+                "credited": True,
+                "usage": recorded["usage"],
+            }
+        raise BillingError("Stripe checkout is not configured yet on this server. Set STRIPE_SECRET_KEY to enable live payments.")
+
+    def _dispatch_mcp_tool(self, name: str, arguments: dict) -> dict:
+        base = self._base()
+        store = self.server.store
+        token = self._bearer_token() or (arguments.get("api_key") if isinstance(arguments.get("api_key"), str) else None)
+        identity = store.authenticate(token) if token else None
+
+        if name == "get_catalog":
+            payload = self._public_catalog_payload()
+            if identity is not None:
+                payload["workspace_id"] = identity["workspace_id"]
+                payload["usage"] = store.usage(identity["workspace_id"])
+            return payload
+
+        if name == "create_free_key":
+            if not self.server.signup_limit.allow(self._client()):
+                return {"_is_error": True, "error": "Too many signups from this network. Try again later."}
+            created = store.signup_workspace(
+                email=arguments.get("email"),
+                name=arguments.get("name"),
+                free_trial_microusd=self.server.free_trial_microusd,
+            )
+            return {
+                "workspace_id": created["workspace_id"],
+                "api_key": created["api_key"],
+                "balance_usd": created["usage"]["remaining_microusd"] / 1_000_000,
+                "mode": self.server.mode,
+                "mcp_url": f"{base}/mcp",
+                "credit_packs": public_packs(),
+            }
+
+        if identity is None:
+            return {
+                "_is_error": True,
+                "error": "No valid API key provided. Call create_free_key first or send Authorization: Bearer rsi_...",
+            }
+        workspace_id = identity["workspace_id"]
+
+        if name == "get_run":
+            job_id = arguments.get("job_id")
+            if not isinstance(job_id, str):
+                raise ValueError("Provide the job_id returned by optimize_prompt.")
+            job = store.get(workspace_id, job_id)
+            if job is None:
+                raise ValueError("Unknown job_id for this workspace.")
+            return {**_with_share_url(job, base), "workspace_usage": store.usage(workspace_id)}
+
+        if identity["role"] != "write":
+            raise ValueError("A write API key is required for this tool.")
+
+        if name == "draft_tests":
+            clean = {k: v for k, v in arguments.items() if k != "api_key"}
+            return self._run_draft_tests(workspace_id, clean)
+
+        if name == "optimize_prompt":
+            clean = {k: v for k, v in arguments.items() if k != "api_key"}
+            wait = bool(clean.pop("wait", True))
+            try:
+                _, result = self._submit_optimization(workspace_id, clean, wait=wait)
+                return {**result, "workspace_usage": store.usage(workspace_id)}
+            except BudgetExceeded as exc:
+                return {
+                    "_is_error": True,
+                    "error": str(exc),
+                    "usage": store.usage(workspace_id),
+                    "action": "Call buy_credits(pack='starter') to generate a Stripe Checkout link and top up.",
+                    "credit_packs": public_packs(),
+                }
+
+        if name == "buy_credits":
+            return self._create_checkout(workspace_id, arguments.get("pack"))
+
+        raise ValueError(f"Unknown tool: {name}")
 
     def _dispatch(self, *, write: bool) -> None:
         url = urlsplit(self.path)
         path = url.path
         store = self.server.store
+
         if not write and path in _ASSETS:
             self._asset(*_ASSETS[path])
             return
-        if not write and _RUN_PAGE.fullmatch(path):
-            # A run's page is the canvas, which loads the run itself. Runs are private links.
+        if not write and _SHARE_PAGE_PATH.fullmatch(path):
             self._asset("index.html", "text/html", noindex=True)
+            return
+        if not write and path in _GUIDE_PATHS:
+            self._write(200, mcp.agent_guide(self._base()).encode(), "text/markdown")
             return
         if not write and path == "/robots.txt":
             self._write(200, f"User-agent: *\nAllow: /\n\nSitemap: {self._base()}/sitemap.xml\n".encode(), "text/plain", cache="public, max-age=86400")
             return
         if not write and path == "/sitemap.xml":
-            urls = "".join(f"<url><loc>{self._base()}{page}</loc></url>" for page in ("/", "/jobs", "/llms.txt"))
+            urls = "".join(f"<url><loc>{self._base()}{page}</loc></url>" for page in ("/", "/llms.txt"))
             body = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n'
             self._write(200, body.encode(), "application/xml", cache="public, max-age=86400")
             return
@@ -340,195 +518,159 @@ class Handler(BaseHTTPRequestHandler):
             ready = bool(self.server.models) and store.worker_ready()
             self._json(200 if ready else 503, {"status": "ready" if ready else "unavailable"})
             return
-        if not write and path == "/public/info":
-            self._json(200, {
-                "mode": self.server.mode,
-                "access_requests": self.server.access_requests,
-                "methods": [{key: entry[key] for key in ("id", "name", "description")} for entry in method_catalog()],
-                "evidence_policy": evidence_policy(),
-            })
+        if not write and path in ("/public/info", "/v1/public/catalog"):
+            self._json(200, self._public_catalog_payload())
             return
-        if write and path == "/access-requests":
-            self._access_request()
-            return
-        if self._public(path, url.query, write=write):
-            return
-        if not path.startswith("/v1/"):
-            if not write and self._wants_page():
-                self._asset("404.html", "text/html", status=404)
-            else:
-                self._error(404, "Route not found. GET /llms.txt describes the public API.")
-            return
-        identity = self._identity(write)
-        if identity is None:
-            return
-        workspace = identity["workspace_id"]
-        if path.startswith("/v1/operator/"):
-            self._operator_route(identity, path, url.query, write=write)
-            return
-        if not write and path == "/v1/catalog":
-            self._json(200, {
-                **identity,
-                "operator": self._operator(identity),
-                "methods": [adapter.metadata for adapter in self.server.adapters.values()],
-                "models": [model.public() for model in self.server.models.values()],
-                "evidence_policy": evidence_policy(),
-            })
-            return
-        if not write and path == "/v1/usage":
-            self._json(200, {"usage": store.usage(workspace)})
-            return
-        if not write and path == "/v1/jobs":
-            query = parse_qs(url.query, max_num_fields=5)
-            limit = int(query.get("limit", ["25"])[0])
-            if not 1 <= limit <= 50:
-                raise ValueError("Use a job list limit from 1 to 50.")
-            self._json(200, {"jobs": [_summary(job) for job in store.list(workspace, limit=limit)]})
-            return
-        if write and path == "/v1/jobs":
-            keys = self.headers.get_all("Idempotency-Key", [])
-            if len(keys) != 1 or not _IDEMPOTENCY.fullmatch(keys[0]):
-                raise ValueError("Provide an Idempotency-Key of 1 to 128 letters, digits, dots, dashes, or underscores.")
-            request = validate_request(self._body(), extra_method_ids=self.server.adapters.keys())
-            previous = store.find_submission(workspace, keys[0], request)
-            if previous is not None:
-                self._json(200, previous)
-                return
-            request["_routing"] = choose(request, self.server.adapters, self.server.models, self.server.evidence)
-            self._json(202, store.submit(workspace, request, keys[0]))
-            return
-        match = _JOB_PATH.fullmatch(path)
-        if match and bool(match[2]) == write:
-            job = store.cancel(workspace, match[1]) if write else store.get(workspace, match[1])
-            if job is not None:
-                self._json(200, job)
-                return
-        self._error(404, "Job or route not found.")
 
-    def _limited(self, start: bool = False) -> bool:
-        client = self._client()
-        if (start and not self.server.lab_start_limit.allow(client)) or not self.server.lab_limit.allow(client):
-            self._error(429, "Too many requests from this network. Wait a while and try again.")
-            return True
-        return False
-
-    @staticmethod
-    def _query(query: str) -> dict:
-        """Turn ?loop=a&budget=24 into the same object a POST body would carry."""
-        payload: dict = {}
-        for key, values in parse_qs(query, max_num_fields=12).items():
-            value = values[-1]
-            if key in ("budget", "seed"):
-                if not value.isdigit() or len(value) > 10:
-                    raise ValueError(f"{key} must be a whole number.")
-                payload[key] = int(value)
-            elif key == "loops":
-                payload[key] = "all" if value == "all" else [item for item in value.split(",") if item]
-            elif key in ("loop", "target", "proposer", "judge", "search", "harness"):
-                payload[key] = value
-            else:
-                raise ValueError(f"Unknown query field {key[:40]!r}. Use POST with JSON for tasks and settings.")
-        return payload
-
-    def _public(self, path: str, query: str, *, write: bool) -> bool:
-        """Serve the keyless loop routes. Returns False when the path is not one of them."""
-        lab = self.server.lab
-        font = _FONT_PATH.fullmatch(path)
-        if not write and font:
-            file = files("rsi_library.gateway").joinpath("static").joinpath("fonts").joinpath(font[1])
-            if not file.is_file():
-                self._error(404, "Font not found.")
-            else:
-                self._write(200, file.read_bytes(), "font/woff2", cache="public, max-age=2592000, immutable")
-            return True
-        if not write and path in _GUIDE_PATHS:
-            self._write(200, lab_module.agent_guide(self._base()).encode(), "text/markdown")
-            return True
         if path == "/mcp":
             if not write:
                 self.send_response(405)
                 self.send_header("Allow", "POST, OPTIONS")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
-                return True
-            if self._limited():
-                return True
-
-            def allow(tool: str) -> bool:
-                return tool not in mcp.STARTING_TOOLS or self.server.lab_start_limit.allow(self._client())
-
-            reply = mcp.handle(self._raw_json(), lab, allow, base=self._base())
+                return
+            if not self.server.mcp_limit.allow(self._client()):
+                self._error(429, "Too many MCP requests from this network. Wait a moment and retry.")
+                return
+            reply = mcp.handle(self._raw_json(), self._dispatch_mcp_tool)
             if reply is None:
                 self.send_response(202)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             else:
-                self._write(200, json.dumps(reply, allow_nan=False).encode(), "application/json")
-            return True
-        if not path.startswith("/api/"):
-            return False
-        if not write and path == "/api/catalog":
-            self._json(200, {**lab_module.catalog(), "guide": self._base() + "/llms.txt", "mcp": self._base() + "/mcp"})
-        elif path in ("/api/run", "/api/compare"):
-            if not self._limited():
-                payload = self._body() if write else self._query(query)
-                self._json(200, lab_module.offline_run(payload) if path == "/api/run" else lab_module.offline_compare(payload))
-        elif write and path == "/api/runs":
-            if not self._limited(start=True):
-                self._json(201, with_base(lab.start(self._body()), self._base()))
-        else:
-            match = _RUN_PATH.fullmatch(path)
-            if not match or bool(match[2]) != write:
-                self._error(404, "API route not found. GET /llms.txt describes the public API.")
-            elif not self._limited():
-                if write:
-                    view = lab.submit(match[1], self._body().get("outputs"))
-                else:
-                    work = parse_qs(query, max_num_fields=4).get("work", ["1"])[-1] != "0"
-                    view = lab.get(match[1], work=work)
-                if view is None:
-                    self._error(404, "Unknown run. " + RETENTION_TEXT)
-                else:
-                    self._write(200, json.dumps(with_base(view, self._base()), allow_nan=False).encode(), "application/json", noindex=True)
-        return True
+                self._json(200, reply)
+            return
 
-    def _access_request(self) -> None:
-        if not self.server.access_requests:
-            self._error(404, "Access requests are not open on this gateway.")
+        if write and path == "/webhooks/stripe":
+            raw = self._raw_bytes(_MAX_WEBHOOK_BODY)
+            sig = self.headers.get("Stripe-Signature", "")
+            event = self.server.billing.verify_webhook(raw, sig)
+            payment = parse_completed_checkout(event)
+            if payment is None:
+                self._json(200, {"received": True, "ignored": True})
+                return
+            recorded = store.record_payment(
+                payment["stripe_session_id"],
+                payment["workspace_id"],
+                payment["pack_id"],
+                payment["amount_cents"],
+                payment["credit_microusd"],
+            )
+            self._json(200, {"received": True, "recorded": recorded["recorded"], "payment_id": recorded["payment"]["id"]})
             return
-        if not self.server.request_limit.allow(self._client()):
-            self._error(429, "Too many requests. Please try again later.")
-            return
-        payload = self._body(_MAX_ACCESS_BODY)
-        if payload.keys() - {"email", "name", "use_case", "website"}:
-            raise ValueError("Send email, name, and use_case.")
-        # Browsers fill hidden fields that people don't see; treat a filled one as automated.
-        if not payload.get("website"):
-            self.server.store.request_access(payload.get("email"), payload.get("name"), payload.get("use_case"))
-        # The same reply for new, repeated, and screened requests reveals nothing about other addresses.
-        self._json(202, {"status": "received"})
 
-    def _operator_route(self, identity: dict, path: str, query: str, *, write: bool) -> None:
-        if not self._operator(identity) or identity["role"] != "write":
-            self._error(403, "Operator access requires a write key for the operator workspace.")
+        if write and path == "/v1/signup":
+            if not self.server.signup_limit.allow(self._client()):
+                self._error(429, "Too many signups from this network. Wait a while and try again.")
+                return
+            payload = self._body(_MAX_SIGNUP_BODY)
+            if payload.keys() - {"email", "name", "website"}:
+                raise ValueError("Send optional email and name.")
+            if payload.get("website"):
+                raise ValueError("Automated signup blocked.")
+            created = store.signup_workspace(
+                email=payload.get("email"),
+                name=payload.get("name"),
+                free_trial_microusd=self.server.free_trial_microusd,
+            )
+            self._json(201, {
+                **created,
+                "mode": self.server.mode,
+                "mcp_url": f"{self._base()}/mcp",
+                "credit_packs": public_packs(),
+            })
             return
-        store = self.server.store
-        if not write and path == "/v1/operator/access-requests":
-            state = parse_qs(query, max_num_fields=2).get("state", ["pending"])[0]
-            self._json(200, {"requests": store.access_requests(None if state == "all" else state)})
+
+        share_match = _SHARE_API_PATH.fullmatch(path)
+        if not write and share_match:
+            shared = store.get_shared(share_match[1])
+            if shared is None:
+                self._error(404, "Shared run not found.")
+            else:
+                self._json(200, shared, noindex=True)
             return
-        if not write and path == "/v1/operator/usage":
+
+        if not path.startswith("/v1/"):
+            if not write and self._wants_page():
+                self._asset("404.html", "text/html", status=404)
+            else:
+                self._error(404, "Route not found. GET /llms.txt describes the API and MCP server.")
+            return
+
+        identity = self._identity(write)
+        if identity is None:
+            return
+        workspace = identity["workspace_id"]
+
+        if path == "/v1/operator/usage" and not write:
+            if not self._operator(identity) or identity["role"] != "write":
+                self._error(403, "Operator access requires the owner write key.")
+                return
             self._json(200, {"usage": store.site_usage()})
             return
-        match = _REQUEST_PATH.fullmatch(path)
-        if write and match:
-            if match[2] == "decline":
-                self._json(200, {"request": store.decline_access(match[1])})
-                return
-            payload = self._body(_MAX_ACCESS_BODY)
-            limit = payload.get("spend_limit_microusd", self.server.default_spend_microusd)
-            if payload.keys() - {"spend_limit_microusd"} or type(limit) is not int or not 0 <= limit <= MAX_COST_MICROUSD:
-                raise ValueError("Set spend_limit_microusd to a whole number of microdollars.")
-            self._json(200, store.approve_access(match[1], limit))
+
+        if not write and path == "/v1/catalog":
+            self._json(200, {
+                **identity,
+                "operator": self._operator(identity),
+                "usage": store.usage(workspace),
+                **self._public_catalog_payload(),
+            })
             return
-        self._error(404, "Operator route not found.")
+
+        if not write and path == "/v1/usage":
+            self._json(200, {"usage": store.usage(workspace)})
+            return
+
+        if not write and path == "/v1/billing":
+            self._json(200, {
+                "usage": store.usage(workspace),
+                "packs": public_packs(),
+                "payments": store.payments(workspace),
+                "stripe_enabled": self.server.billing.enabled,
+                "mode": self.server.mode,
+            })
+            return
+
+        if write and path == "/v1/billing/checkout":
+            payload = self._body(_MAX_SIGNUP_BODY)
+            if payload.keys() - {"pack"}:
+                raise ValueError("Send pack: starter, builder, or team.")
+            self._json(200, self._create_checkout(workspace, payload.get("pack")))
+            return
+
+        if write and path == "/v1/draft-tests":
+            self._json(200, self._run_draft_tests(workspace, self._body()))
+            return
+
+        if not write and path == "/v1/jobs":
+            query = parse_qs(url.query, max_num_fields=5)
+            limit = int(query.get("limit", ["25"])[0])
+            if not 1 <= limit <= 50:
+                raise ValueError("Use a job list limit from 1 to 50.")
+            base = self._base()
+            self._json(200, {"jobs": [_summary(job, base) for job in store.list(workspace, limit=limit)]})
+            return
+
+        if write and path in ("/v1/jobs", "/v1/optimize"):
+            keys = self.headers.get_all("Idempotency-Key", [])
+            idem: str | None = None
+            if len(keys) > 1:
+                raise ValueError("Send at most one Idempotency-Key header.")
+            if len(keys) == 1:
+                if not _IDEMPOTENCY.fullmatch(keys[0]):
+                    raise ValueError("Idempotency-Key must be 1 to 128 letters, digits, dots, dashes, or underscores.")
+                idem = keys[0]
+            wait = parse_qs(url.query, max_num_fields=4).get("wait", ["0"])[-1] in ("1", "true", "yes")
+            status, job_view = self._submit_optimization(workspace, self._body(), idempotency_key=idem, wait=wait)
+            self._json(status, job_view)
+            return
+
+        match = _JOB_PATH.fullmatch(path)
+        if match and bool(match[2]) == write:
+            job = store.cancel(workspace, match[1]) if write else store.get(workspace, match[1])
+            if job is not None:
+                self._json(200, _with_share_url(job, self._base()))
+                return
+
+        self._error(404, "Job or route not found.")

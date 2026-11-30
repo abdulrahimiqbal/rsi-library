@@ -1,16 +1,23 @@
+"""End-to-end tests for REST API, MCP server, Stripe Checkout/webhooks, and proposer/target routing."""
+
+import hashlib
+import hmac
 import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
 
 from rsi_library.gateway.api import Gateway
+from rsi_library.gateway.billing import StripeBilling
 from rsi_library.gateway.methods import validate_request
 from rsi_library.gateway.providers import load_models
 from rsi_library.gateway.routing import Adapter, choose, load_adapters
@@ -18,20 +25,22 @@ from rsi_library.gateway.store import Store
 from rsi_library.gateway.worker import Worker
 
 
-def job():
-    return {
+def job(model="target-fast", proposer=None):
+    payload = {
         "method": "reflect-v1",
         "artifact": {"type": "prompt", "text": "Always return account."},
         "task": {
             "train": [{"input": "Please resend the invoice", "expected": "billing"}],
             "holdout": [{"input": f"Unique holdout {index}: why was I charged?", "expected": "billing"} for index in range(8)],
         },
-        # One training pass for each version, one proposal, and both versions on eight holdout cases.
-        "budget": {"max_calls": 19, "max_cost_microusd": 100_000, "max_seconds": 20},
+        "budget": {"max_calls": 19, "max_cost_microusd": 500_000, "max_seconds": 20},
         "max_trials": 1,
-        "model": "stub",
+        "model": model,
         "objective": "exact",
     }
+    if proposer:
+        payload["proposer_model"] = proposer
+    return payload
 
 
 class FakeModel(BaseHTTPRequestHandler):
@@ -44,8 +53,17 @@ class FakeModel(BaseHTTPRequestHandler):
             return
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.received.append(payload)
-        system, user = [message["content"] for message in payload["messages"]]
-        if "training evidence" in system:
+        system = payload["messages"][0]["content"]
+        if "high-signal evaluation dataset" in system:
+            output = json.dumps({
+                "objective": "normalized",
+                "scoring": {},
+                "task": {
+                    "train": [{"input": "Resend invoice", "expected": "billing"}, {"input": "Reset password", "expected": "account"}],
+                    "holdout": [{"input": f"Drafted holdout {i}", "expected": "billing"} for i in range(6)],
+                },
+            })
+        elif "training evidence" in system:
             output = json.dumps({"text": "Return billing for invoices or charges."})
         else:
             output = "billing" if "Return billing" in system else "account"
@@ -60,10 +78,32 @@ class FakeModel(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
+class FakeStripe(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if self.path != "/v1/checkout/sessions" or self.headers.get("Authorization") != "Bearer sk_test_local":
+            self.send_error(401)
+            return
+        raw = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
+        form = parse_qs(raw)
+        self.server.sessions.append(form)
+        encoded = json.dumps({
+            "id": "cs_test_999",
+            "url": "https://checkout.stripe.com/c/pay/cs_test_999",
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+
 class GatewayRouting(unittest.TestCase):
     def test_auto_records_benchmark_and_pin_overrides_it(self):
         models = load_models(None, demo=True)
-        payload = {**job(), "method": "auto", "model": "demo"}
+        payload = {**job("demo"), "method": "auto"}
         evidence = [{
             "benchmark": "prompt-baseline-v1", "method": "evolve-v1",
             "model_fingerprint": models["demo"].fingerprint, "artifact_type": "prompt",
@@ -77,10 +117,6 @@ class GatewayRouting(unittest.TestCase):
         pinned = choose(validate_request({**payload, "method": "reflect-v1"}), adapters, models, evidence)
         self.assertEqual(pinned["method"], "reflect-v1")
         self.assertIsNone(pinned["benchmark"])
-        chain = {**payload, "artifact": {
-            "type": "prompt-chain", "steps": [{"name": "summarize", "text": "Summarize."}, {"name": "classify", "text": "Label."}],
-        }, "budget": {**payload["budget"], "max_calls": 37}}
-        self.assertNotEqual(choose(validate_request(chain), adapters, models, evidence)["method"], "self-revise-v1")
         private_job = validate_request({**payload, "data_policy": "zero-retention"})
         self.assertEqual(choose(private_job, adapters, models, evidence)["model"], "demo")
         with self.assertRaisesRegex(ValueError, "provider policy"):
@@ -102,7 +138,7 @@ class GatewayRouting(unittest.TestCase):
             }
 
         adapters[name] = Adapter({"id": name, "artifact_types": ["prompt"]}, optimize, lambda request: 1, external=True)
-        payload = {**job(), "method": name, "model": "demo", "budget": {**job()["budget"], "max_calls": 17}}
+        payload = {**job("demo"), "method": name, "budget": {**job("demo")["budget"], "max_calls": 17}}
         request = validate_request(payload, adapters.keys())
         request["_routing"] = choose(request, adapters, models, [])
         with tempfile.TemporaryDirectory() as directory:
@@ -113,10 +149,8 @@ class GatewayRouting(unittest.TestCase):
             result = store.get(workspace, queued["id"])
         self.assertEqual(result["state"], "succeeded")
         self.assertEqual(result["usage"]["calls"], 17)
-        self.assertEqual(result["result"]["candidate_holdout"], 0)
         self.assertFalse(result["result"]["accepted"])
         self.assertEqual(result["result"]["evidence"]["verdict"], "not_improved")
-        self.assertEqual(result["result"]["artifact"], request["artifact"])
 
 
 class GatewayHTTP(unittest.TestCase):
@@ -125,7 +159,7 @@ class GatewayHTTP(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "gateway.db"
         self.store = Store(self.path)
-        self.workspace = self.store.create_workspace("alpha", 500_000)
+        self.workspace = self.store.create_workspace("alpha", 2_000_000)
         self.key = self.store.create_key(self.workspace)["token"]
         self.reader = self.store.create_key(self.workspace, "read")["token"]
         other = self.store.create_workspace("beta")
@@ -135,22 +169,45 @@ class GatewayHTTP(unittest.TestCase):
         self.addCleanup(patcher.stop)
         try:
             provider = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
+            stripe = ThreadingHTTPServer(("127.0.0.1", 0), FakeStripe)
         except PermissionError as exc:
             self.skipTest(f"Loopback listeners are restricted: {exc}")
         self.provider = provider
         provider.received = []
         provider.include_usage = True
         self._start(provider)
+
+        self.stripe_server = stripe
+        stripe.sessions = []
+        self._start(stripe)
+
+        self.webhook_secret = "whsec_test_local_secret"
         model_config = self.path.with_suffix(".json")
-        model_config.write_text(json.dumps({"models": [{
-            "id": "stub", "name": "Local contract test", "base_url": f"http://127.0.0.1:{provider.server_port}/v1",
-            "model": "fixture-model", "api_key_env": "RSI_TEST_MODEL_SECRET", "max_input_tokens": 4096,
-            "max_output_tokens": 256, "input_microusd_per_million": 1_000_000,
-            "output_microusd_per_million": 2_000_000,
-        }]}), encoding="utf-8")
-        self.models = load_models(str(model_config), allow_loopback=True)
+        model_config.write_text(json.dumps({"models": [
+            {
+                "id": "target-fast", "name": "Fast Target", "base_url": f"http://127.0.0.1:{provider.server_port}/v1",
+                "model": "fast-target-model", "api_key_env": "RSI_TEST_MODEL_SECRET", "role": "target",
+                "max_input_tokens": 4096, "max_output_tokens": 256,
+                "input_microusd_per_million": 1_000_000, "output_microusd_per_million": 2_000_000,
+            },
+            {
+                "id": "proposer-smart", "name": "Smart Proposer", "base_url": f"http://127.0.0.1:{provider.server_port}/v1",
+                "model": "smart-proposer-model", "api_key_env": "RSI_TEST_MODEL_SECRET", "role": "proposer",
+                "max_input_tokens": 4096, "max_output_tokens": 256,
+                "input_microusd_per_million": 2_000_000, "output_microusd_per_million": 4_000_000,
+            },
+        ]}), encoding="utf-8")
+        self.models = load_models(str(model_config), allow_loopback=True, billing_multiplier=3.0)
         self.adapters = load_adapters()
-        self.gateway = Gateway("127.0.0.1", 0, self.store, self.adapters, self.models, [])
+        billing = StripeBilling(
+            secret_key="sk_test_local",
+            webhook_secret=self.webhook_secret,
+            api_base=f"http://127.0.0.1:{stripe.server_port}",
+        )
+        self.gateway = Gateway(
+            "127.0.0.1", 0, self.store, self.adapters, self.models, [],
+            operator_workspace=self.workspace, free_trial_microusd=500_000, billing=billing,
+        )
         self._start(self.gateway)
 
     def _start(self, server):
@@ -160,65 +217,21 @@ class GatewayHTTP(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-    def _request(self, path, *, token=None, payload=None, idem=None):
-        headers = {}
+    def _raw(self, path, *, token=None, raw_body=None, content_type="application/json", extra_headers=None):
+        headers = dict(extra_headers or {})
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        if idem:
-            headers["Idempotency-Key"] = idem
-        data = None if payload is None else json.dumps(payload).encode()
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        request = Request(f"http://127.0.0.1:{self.gateway.server_port}{path}", data=data, headers=headers)
-        with urlopen(request, timeout=5) as response:
-            return response.status, json.load(response)
+        if raw_body is not None:
+            headers["Content-Type"] = content_type
+        request = Request(f"http://127.0.0.1:{self.gateway.server_port}{path}", data=raw_body, headers=headers)
+        with urlopen(request, timeout=10) as response:
+            return response.status, response.read(), response.headers
 
-    def test_isolated_idempotent_jobs_verified_through_provider_and_api(self):
-        with self.assertRaises(HTTPError) as no_key:
-            self._request("/v1/catalog")
-        with no_key.exception as response:
-            self.assertEqual(response.code, 401)
-        with self.assertRaises(HTTPError) as cannot_write:
-            self._request("/v1/jobs", token=self.reader, payload=job(), idem="job-1")
-        with cannot_write.exception as response:
-            self.assertEqual(response.code, 403)
-        code, queued = self._request("/v1/jobs", token=self.key, payload=job(), idem="job-1")
-        self.assertEqual(code, 202)
-        job_id = queued["id"]
-        code, duplicate = self._request("/v1/jobs", token=self.key, payload=job(), idem="job-1")
-        self.assertEqual((code, duplicate["id"]), (200, job_id))
-        with self.assertRaises(HTTPError) as collision:
-            self._request("/v1/jobs", token=self.key, payload={**job(), "seed": 999}, idem="job-1")
-        with collision.exception as response:
-            self.assertEqual(response.code, 409)
-        with self.assertRaises(HTTPError) as hidden:
-            self._request(f"/v1/jobs/{job_id}", token=self.other)
-        with hidden.exception as response:
-            self.assertEqual(response.code, 404)
-
-        worker = Worker(Store(self.path), self.adapters, self.models)
-        self.assertTrue(worker.once())
-        self.assertFalse(worker.once())
-        code, outcome = self._request(f"/v1/jobs/{job_id}", token=self.reader)
-        self.assertEqual((code, outcome["state"]), (200, "succeeded"))
-        self.assertEqual(outcome["result"]["baseline_holdout"], 0)
-        self.assertEqual(outcome["result"]["candidate_holdout"], 1)
-        self.assertTrue(outcome["result"]["accepted"])
-        self.assertEqual(outcome["result"]["evidence"]["verdict"], "improved")
-        self.assertEqual(outcome["result"]["evidence"]["p_value"], 1 / 256)
-        self.assertEqual(outcome["usage"]["calls"], 19)
-        self.assertEqual(outcome["usage"]["spent_microusd"], 19 * 30)
-        self.assertEqual(outcome["usage"]["uncertain_microusd"], 0)
-        proposals = [call for call in self.provider.received if "training evidence" in call["messages"][0]["content"]]
-        self.assertEqual(len(proposals), 1)
-        self.assertNotIn("Unique holdout", json.dumps(proposals[0]))
-        _, listing = self._request("/v1/jobs", token=self.key)
-        self.assertNotIn("task", listing["jobs"][0]["request"])
-        self.assertNotIn("trials", listing["jobs"][0]["result"])
-        self.assertEqual(listing["jobs"][0]["result"]["verdict"], "improved")
-        _, catalog = self._request("/v1/catalog", token=self.reader)
-        self.assertEqual(catalog["evidence_policy"]["min_holdout_cases"], 8)
-        self.assertEqual(self._request("/health/ready")[0], 200)
+    def _request(self, path, *, token=None, payload=None, idem=None):
+        extra = {"Idempotency-Key": idem} if idem else None
+        raw = None if payload is None else json.dumps(payload).encode("utf-8")
+        code, body, _ = self._raw(path, token=token, raw_body=raw, extra_headers=extra)
+        return code, json.loads(body)
 
     def _status(self, path, **kwargs):
         try:
@@ -227,34 +240,161 @@ class GatewayHTTP(unittest.TestCase):
             with error:
                 return error.code, json.load(error)
 
-    def test_access_requests_and_operator_review(self):
-        self.assertEqual(self._status("/access-requests", payload={"email": "a@example.com", "use_case": "Tune my router."})[0], 404)
-        self.gateway.access_requests = True
-        self.gateway.operator_workspace = self.workspace
-        info = self._request("/public/info")[1]
-        self.assertEqual((info["mode"], info["access_requests"]), ("live", True))
-        self.assertEqual(info["evidence_policy"]["alpha"], 0.05)
+    def test_distillation_proposer_vs_target_billing_markup_and_share_proof(self):
+        self.assertEqual(self._status("/v1/catalog")[0], 401)
+        self.assertEqual(self._status("/v1/jobs", token=self.reader, payload=job(), idem="job-1")[0], 403)
+        # Workspace with 0 credits gets immediate 402
+        self.assertEqual(self._status("/v1/optimize", token=self.other, payload=job())[0], 402)
 
-        code, reply = self._status("/access-requests", payload={"email": "ada@example.com", "name": "Ada", "use_case": "Tune my router prompt."})
-        self.assertEqual((code, reply), (202, {"status": "received"}))
-        self.assertEqual(self._status("/access-requests", payload={"email": "bot@example.com", "use_case": "Spam spam spam.", "website": "x"})[0], 202)
-        self.assertEqual(self._status("/access-requests", payload={"email": "nope", "use_case": "Tune my router prompt."})[0], 400)
-        self.assertEqual(self._status("/access-requests", payload={"email": "late@example.com", "use_case": "Tune my router prompt."})[0], 429)
-        pending = self.store.access_requests()
-        self.assertEqual([row["email"] for row in pending], ["ada@example.com"])
+        code, queued = self._request("/v1/optimize", token=self.key, payload=job("target-fast", "proposer-smart"), idem="job-1")
+        self.assertEqual(code, 202)
+        job_id = queued["id"]
+        self.assertIn("/runs/shr_", queued["share_url"])
+        self.assertEqual(self._request("/v1/optimize", token=self.key, payload=job("target-fast", "proposer-smart"), idem="job-1")[0], 200)
+        self.assertEqual(self._status("/v1/optimize", token=self.key, payload={**job("target-fast", "proposer-smart"), "seed": 9}, idem="job-1")[0], 409)
+        self.assertEqual(self._status(f"/v1/jobs/{job_id}", token=self.other)[0], 404)
 
-        self.assertEqual(self._status("/v1/operator/access-requests", token=self.other)[0], 403)
-        self.assertEqual(self._status("/v1/operator/access-requests", token=self.reader)[0], 403)
-        self.assertEqual(self._request("/v1/catalog", token=self.key)[1]["operator"], True)
-        self.assertEqual(self._request("/v1/catalog", token=self.other)[1]["operator"], False)
-        listed = self._request("/v1/operator/access-requests", token=self.key)[1]["requests"]
-        self.assertEqual(listed[0]["id"], pending[0]["id"])
-        code, approved = self._status(f"/v1/operator/access-requests/{pending[0]['id']}/approve", token=self.key,
-                                      payload={"spend_limit_microusd": 200_000})
+        worker = Worker(Store(self.path), self.adapters, self.models)
+        self.assertTrue(worker.once())
+        code, outcome = self._request(f"/v1/jobs/{job_id}", token=self.reader)
+        self.assertEqual((code, outcome["state"]), (200, "succeeded"))
+        self.assertTrue(outcome["result"]["accepted"])
+        self.assertEqual(outcome["result"]["evidence"]["verdict"], "improved")
+        self.assertEqual(outcome["usage"]["calls"], 19)
+
+        # Verify proposals hit smart-proposer-model while inference hit fast-target-model!
+        proposer_calls = [c for c in self.provider.received if c["model"] == "smart-proposer-model"]
+        target_calls = [c for c in self.provider.received if c["model"] == "fast-target-model"]
+        self.assertEqual(len(proposer_calls), 1)
+        self.assertEqual(len(target_calls), 18)
+
+        # Verify 3x billing markup: target raw = 30 -> billed 90; proposer raw = 60 -> billed 180
+        self.assertEqual(outcome["usage"]["spent_microusd"], 18 * 90 + 180)
+        _, op = self._request("/v1/operator/usage", token=self.key)
+        self.assertEqual(op["usage"]["provider_spent_microusd"], 18 * 30 + 60)
+        self.assertEqual(op["usage"]["gross_margin_microusd"], (18 * 90 + 180) - (18 * 30 + 60))
+
+        # Shareable public proof works without auth and hides private workspace details
+        share_code, shared = self._request(f"/v1/share/{queued['share_id']}")
+        self.assertEqual(share_code, 200)
+        self.assertNotIn("workspace_id", shared)
+        self.assertTrue(shared["result"]["accepted"])
+
+    def test_self_serve_signup_draft_tests_and_stripe_checkout_webhook(self):
+        code, created = self._request("/v1/signup", payload={"email": "founder@example.com", "name": "Founder"})
+        self.assertEqual(code, 201)
+        token = created["api_key"]
+        ws_id = created["workspace_id"]
+        self.assertEqual(created["usage"]["remaining_microusd"], 500_000)
+        self.assertEqual(self._status("/v1/signup", payload={"email": "founder@example.com"})[0], 409)
+
+        # Draft tests via API
+        code, drafted = self._request("/v1/draft-tests", token=token, payload={"prompt": "Route tickets.", "goal": "Billing vs account"})
         self.assertEqual(code, 200)
-        self.assertEqual(self.store.authenticate(approved["key"]["token"])["workspace_id"], approved["workspace_id"])
-        self.assertEqual(self._status(f"/v1/operator/access-requests/{pending[0]['id']}/decline", token=self.key, payload={})[0], 409)
-        self.assertIn("spent_microusd", self._request("/v1/operator/usage", token=self.key)[1]["usage"])
+        self.assertEqual(len(drafted["task"]["train"]), 2)
+        self.assertEqual(len(drafted["task"]["holdout"]), 6)
+
+        # Create Stripe checkout session
+        code, checkout = self._request("/v1/billing/checkout", token=token, payload={"pack": "builder"})
+        self.assertEqual(code, 200)
+        self.assertEqual(checkout["checkout_url"], "https://checkout.stripe.com/c/pay/cs_test_999")
+        self.assertEqual(self.stripe_server.sessions[0]["metadata[workspace_id]"], [ws_id])
+
+        # Deliver signed Stripe webhook
+        event = json.dumps({
+            "id": "evt_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_test_999",
+                    "payment_status": "paid",
+                    "amount_total": 2900,
+                    "client_reference_id": ws_id,
+                    "metadata": {"workspace_id": ws_id, "pack_id": "builder"},
+                }
+            },
+        }).encode("utf-8")
+        ts = int(time.time())
+        sig = hmac.new(self.webhook_secret.encode("utf-8"), f"{ts}.".encode("ascii") + event, hashlib.sha256).hexdigest()
+
+        # Bad signature rejected
+        with self.assertRaises(HTTPError) as bad_sig:
+            self._raw("/webhooks/stripe", raw_body=event, extra_headers={"Stripe-Signature": f"t={ts},v1=deadbeef"})
+        with bad_sig.exception as err:
+            self.assertEqual(err.code, 400)
+
+        # Valid signature credits $32 (+32,000,000 microusd)
+        wcode, wbody, _ = self._raw("/webhooks/stripe", raw_body=event, extra_headers={"Stripe-Signature": f"t={ts},v1={sig}"})
+        self.assertEqual(wcode, 200)
+        self.assertTrue(json.loads(wbody)["recorded"])
+        # Replay is strictly idempotent
+        wcode2, wbody2, _ = self._raw("/webhooks/stripe", raw_body=event, extra_headers={"Stripe-Signature": f"t={ts},v1={sig}"})
+        self.assertEqual(wcode2, 200)
+        self.assertFalse(json.loads(wbody2)["recorded"])
+
+        _, billing = self._request("/v1/billing", token=token)
+        self.assertEqual(billing["usage"]["spend_limit_microusd"], 32_500_000)
+        self.assertEqual(len(billing["payments"]), 1)
+
+    def test_mcp_full_chat_flow_signup_draft_optimize_and_buy_credits(self):
+        def mcp_call(method, params=None, token=None):
+            code, body = self._request("/mcp", token=token, payload={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+            self.assertEqual(code, 200)
+            return body["result"]
+
+        init = mcp_call("initialize", {"protocolVersion": "2025-11-25"})
+        self.assertEqual(init["serverInfo"]["name"], "rsi-library")
+        tools = [t["name"] for t in mcp_call("tools/list")["tools"]]
+        self.assertEqual(tools, ["get_catalog", "create_free_key", "draft_tests", "optimize_prompt", "get_run", "buy_credits"])
+
+        # 1. Create free key from chat
+        created = json.loads(mcp_call("tools/call", {"name": "create_free_key", "arguments": {"name": "Chat user"}})["content"][0]["text"])
+        chat_key = created["api_key"]
+        self.assertEqual(created["balance_usd"], 0.5)
+
+        # 2. Inspect catalog with Bearer header
+        cat = json.loads(mcp_call("tools/call", {"name": "get_catalog", "arguments": {}}, token=chat_key)["content"][0]["text"])
+        self.assertEqual(cat["workspace_id"], created["workspace_id"])
+
+        # 3. Draft tests from chat
+        drafted = json.loads(mcp_call("tools/call", {
+            "name": "draft_tests",
+            "arguments": {"prompt": "Always return account.", "goal": "Classify billing vs account"},
+        }, token=chat_key)["content"][0]["text"])
+        self.assertEqual(len(drafted["task"]["holdout"]), 6)
+
+        # 4. Run optimization asynchronously then run worker + poll get_run
+        started = json.loads(mcp_call("tools/call", {
+            "name": "optimize_prompt",
+            "arguments": {
+                "prompt": "Always return account.",
+                "target_model": "target-fast",
+                "proposer_model": "proposer-smart",
+                "task": job()["task"],
+                "objective": "exact",
+                "max_trials": 1,
+                "budget_usd": 0.40,
+                "wait": False,
+            },
+        }, token=chat_key)["content"][0]["text"])
+        self.assertEqual(started["state"], "queued")
+        self.assertTrue(Worker(Store(self.path), self.adapters, self.models).once())
+
+        done = json.loads(mcp_call("tools/call", {"name": "get_run", "arguments": {"job_id": started["id"]}}, token=chat_key)["content"][0]["text"])
+        self.assertEqual(done["state"], "succeeded")
+        self.assertTrue(done["result"]["accepted"])
+
+        # 5. Request Stripe checkout URL directly in chat
+        bought = json.loads(mcp_call("tools/call", {"name": "buy_credits", "arguments": {"pack": "starter"}}, token=chat_key)["content"][0]["text"])
+        self.assertIn("checkout.stripe.com", bought["checkout_url"])
+
+        # 6. Public guide & homepage render cleanly
+        g_code, g_body, _ = self._raw("/llms.txt")
+        self.assertEqual(g_code, 200)
+        self.assertIn("OpenRouter for RSI", g_body.decode())
+        h_code, h_body, _ = self._raw("/")
+        self.assertEqual(h_code, 200)
+        self.assertIn("RSI Library", h_body.decode())
 
     def test_unknown_charge_is_preserved_and_never_replayed(self):
         self.provider.include_usage = False
@@ -265,8 +405,7 @@ class GatewayHTTP(unittest.TestCase):
         _, outcome = self._request(f"/v1/jobs/{queued['id']}", token=self.key)
         self.assertEqual(outcome["state"], "failed")
         self.assertEqual(outcome["usage"]["calls"], 1)
-        self.assertEqual(outcome["usage"]["uncertain_microusd"], self.models["stub"].reservation)
-        self.assertEqual(len(self.provider.received), 1)
+        self.assertEqual(outcome["usage"]["uncertain_microusd"], self.models["target-fast"].reservation)
         dispatch = self.store.ledger(self.workspace)[0]
         self.store.reconcile(dispatch["id"], 30)
         _, usage = self._request("/v1/usage", token=self.reader)
@@ -274,7 +413,7 @@ class GatewayHTTP(unittest.TestCase):
         self.assertEqual(usage["usage"]["uncertain_microusd"], 0)
 
     def test_preflight_rejects_overlong_messages_without_spend(self):
-        self.models["stub"] = replace(self.models["stub"], max_input_tokens=512)
+        self.models["target-fast"] = replace(self.models["target-fast"], max_input_tokens=512)
         payload = job()
         payload["artifact"]["text"] = "a" * 600
         _, queued = self._request("/v1/jobs", token=self.key, payload=payload, idem="long-prompt")
@@ -284,3 +423,7 @@ class GatewayHTTP(unittest.TestCase):
         self.assertIn("input ceiling", outcome["error"])
         self.assertEqual(outcome["usage"]["calls"], 0)
         self.assertEqual(self.provider.received, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

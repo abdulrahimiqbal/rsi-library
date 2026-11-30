@@ -1,4 +1,4 @@
-"""Claim durable jobs and meter provider calls before sending them."""
+"""Claim durable jobs, run parallel metered provider calls, and settle usage."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .store import BudgetExceeded, Cancelled, LeaseLost, Store, StoreError
 
 log = logging.getLogger(__name__)
 _LEASE_SECONDS = 45
+_LIVE_CONCURRENCY = 6
 
 
 class Worker:
@@ -39,9 +40,16 @@ class Worker:
         job_id, lease = job["id"], job["lease_token"]
         request = job["request"]
         route = request["_routing"]
-        model = self.models.get(route["model"])
+        target_model = self.models.get(route["model"])
+        proposer_id = route.get("proposer_model", route["model"])
+        proposer_model = self.models.get(proposer_id)
         adapter = self.adapters.get(route["method"])
-        if model is None or adapter is None or model.fingerprint != route["model_fingerprint"] or not model.available():
+        if (
+            target_model is None or proposer_model is None or adapter is None
+            or target_model.fingerprint != route["model_fingerprint"]
+            or (route.get("proposer_fingerprint") and proposer_model.fingerprint != route["proposer_fingerprint"])
+            or not target_model.available() or not proposer_model.available()
+        ):
             self.store.finish(job_id, lease, error="The selected optimizer or model configuration changed. Submit a new job.")
             return
 
@@ -66,20 +74,28 @@ class Worker:
                 raise StoreError("Worker shutdown interrupted the job. Review usage before submitting again.")
             self.store.check(job_id, lease)
 
+        def pick_model(stage: str) -> Model:
+            if stage == "propose" or stage.endswith(("_judge", "_rubric")):
+                return proposer_model
+            return target_model
+
         def complete(stage: str, messages: list[dict[str, str]]) -> str:
             check()
-            model.check_input(messages)
+            active = pick_model(stage)
+            active.check_input(messages)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise BudgetExceeded("The job reached its time limit.")
-            reservation = self.store.reserve(job_id, lease, model.reservation, stage)
+            reservation = self.store.reserve(job_id, lease, active.reservation, stage)
             try:
-                reply = model.complete(stage, messages, min(model.timeout_seconds, remaining), dispatch_id=reservation)
+                reply = active.complete(stage, messages, min(active.timeout_seconds, remaining), dispatch_id=reservation)
             except Exception:
                 self.store.settle(job_id, lease, reservation, None)
                 raise
-            self.store.settle(job_id, lease, reservation, reply.cost_microusd)
-            if reply.input_tokens > model.max_input_tokens or reply.output_tokens > model.max_output_tokens:
+            self.store.settle(
+                job_id, lease, reservation, reply.cost_microusd, provider_cost_microusd=reply.provider_cost_microusd,
+            )
+            if reply.input_tokens > active.max_input_tokens or reply.output_tokens > active.max_output_tokens:
                 raise ProviderError("The model reported token usage beyond its configured ceiling.")
             if reply.text is None:
                 raise ProviderError("The model did not return a text completion.")
@@ -93,16 +109,17 @@ class Worker:
             try:
                 self.store.finish(job_id, lease, error=message)
             except LeaseLost:
-                # A reaper or a provider charge breach may already have closed this job.
                 return
 
         try:
-            capacity = call_capacity(request, model)
+            capacity = call_capacity(request, target_model, proposer_model)
+            concurrency = 1 if target_model.demo else _LIVE_CONCURRENCY
             if adapter.external:
-                result = self._execute_external(adapter, request, capacity, complete, check, progress)
+                result = self._execute_external(adapter, request, capacity, complete, check, progress, concurrency)
             else:
                 result = adapter.execute(
-                    request, route["method"], complete, check, call_capacity=capacity, progress=progress,
+                    request, route["method"], complete, check,
+                    call_capacity=capacity, progress=progress, concurrency=concurrency,
                 )
             if not isinstance(result, dict):
                 raise ValueError("The optimizer did not return a result object.")
@@ -124,7 +141,7 @@ class Worker:
             watch.join()
 
     @staticmethod
-    def _execute_external(adapter, request, capacity, complete, check, progress) -> dict:
+    def _execute_external(adapter, request, capacity, complete, check, progress, concurrency: int) -> dict:
         development = training_request(request, capacity)
         remaining_calls = development["budget"]["max_calls"]
 
@@ -144,7 +161,10 @@ class Worker:
         return {
             "method": method,
             "trials": proposed.get("trials", []),
-            **verify_candidate(request, proposed["candidate"], complete, lambda stage: progress({"stage": stage})),
+            **verify_candidate(
+                request, proposed["candidate"], complete,
+                lambda stage: progress({"stage": stage}), concurrency=concurrency,
+            ),
         }
 
     def run(self) -> None:

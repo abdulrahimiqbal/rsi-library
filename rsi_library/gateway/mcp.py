@@ -1,270 +1,264 @@
-"""A small Model Context Protocol server for the public loops.
+"""Streamable HTTP Model Context Protocol (MCP) server for RSI Library.
 
-It speaks JSON-RPC over HTTP POST (the Streamable HTTP transport, replying with plain
-JSON) and needs no session or sign-in, so a chat assistant can connect to it as a
-remote connector and run loops on a person's behalf.
+Exposes 6 focused tools so any chat assistant or coding agent (Claude, ChatGPT,
+Cursor, Claude Code, Antigravity) can draft tests, run isolated server-side prompt
+optimizations across models/optimizers, inspect holdout proof, and top up credits.
 """
 
 from __future__ import annotations
 
 import json
+from typing import Any, Callable
 
-from . import lab as lab_module
-from .lab import RETENTION_TEXT, Lab, LabError, with_base
+from .billing import public_packs
 from .methods import OBJECTIVES
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_INFO = {"name": "rsi-library", "title": "RSI Library", "version": "0.3.0"}
-STARTING_TOOLS = frozenset({"start_prompt_run", "start_code_run"})
+SERVER_INFO = {"name": "rsi-library", "title": "RSI Library — OpenRouter for RSI", "version": "1.0.0"}
 
 _CASES = {
     "type": "array",
     "items": {
         "type": "object",
-        "properties": {"input": {"type": "string"}, "expected": {"type": "string"}},
-        "required": ["input", "expected"],
+        "properties": {
+            "input": {"type": "string"},
+            "expected": {"type": "string", "description": "Expected output (optional when objective is 'rubric' or 'judge')."},
+        },
+        "required": ["input"],
     },
-}
-_TASK = {
-    "type": "object",
-    "description": "Labelled cases. Loops learn from 'train'; 'holdout' is only used for the final check.",
-    "properties": {"train": _CASES, "holdout": _CASES},
-    "required": ["train"],
-}
-_LOOPS = {
-    "description": "Loop IDs to run on the same task, or \"all\".",
-    "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string", "enum": ["all"]}],
-}
-_SCORING = {
-    "objective": {
-        "type": "string", "enum": list(OBJECTIVES),
-        "description": (
-            "How each reply is scored against `expected`: normalized (text match ignoring case and spacing, the "
-            "default), exact, number (last number in the reply, optional tolerance), contains, json (fields of a JSON "
-            "object), or judge (a model grades 0-10 against a rubric; one more work item per case)."
-        ),
-    },
-    "scoring": {
-        "type": "object",
-        "description": "Settings for the objective: {tolerance, relative_tolerance} for number, {fields} for json, {rubric} for judge.",
-    },
-}
-_RUN_OPTIONS = {
-    "max_trials": {"type": "integer", "minimum": 1, "maximum": lab_module.MAX_DRIVEN_TRIALS, "description": "Revisions each loop may try. Default 3."},
-    "holdout_repeats": {"type": "integer", "minimum": 1, "maximum": lab_module.MAX_DRIVEN_REPEATS},
-    "seed": {"type": "integer", "minimum": 0},
-    **_SCORING,
 }
 
 TOOLS = [
     {
-        "name": "list_loops",
-        "title": "List loops",
+        "name": "get_catalog",
+        "title": "List optimizers, models, and pricing",
         "description": (
-            "List every self-improvement loop RSI Library can run, what each one changes, its five parts "
-            "(target, proposer, judge, search, harness), limits, and an example task. Call this first."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": True},
-    },
-    {
-        "name": "run_offline_loop",
-        "title": "Run a loop without a model",
-        "description": (
-            "Run one of the offline loops (greedy-prompt, archive-prompt, adaptive-improver) on the server. "
-            "No model is called: the loop improves a small routing prompt for a built-in interpreter. "
-            "Returns every version tried with its score and parent, and the winner's holdout score."
+            "List available RSI optimizers (auto, oneshot-v1, reflect-v1, evolve-v1, self-revise-v1), "
+            "target and proposer models with pricing, scoring objectives, credit packs, and your remaining balance "
+            "if an api_key or Authorization header is provided."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "loop": {"type": "string", "description": "An offline loop ID from list_loops."},
-                "budget": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Versions to score, including the starting one."},
-                "seed": {"type": "integer", "minimum": 0},
-                "task": _TASK,
-                "search": {"type": "string", "description": "Replace the search part, for example 'greedy' or 'archive'."},
-                "proposer": {"type": "string", "description": "Replace the proposer part."},
-                "judge": {"type": "string", "description": "Replace the judge part."},
-                "harness": {"type": "string", "description": "Replace the harness part."},
-                "target": {"type": "string", "description": "Replace the target part."},
+                "api_key": {"type": "string", "description": "Optional workspace API key (rsi_...) if not sent in Authorization header."},
             },
-            "required": ["loop"],
         },
         "annotations": {"readOnlyHint": True},
     },
     {
-        "name": "compare_offline_loops",
-        "title": "Compare loops without a model",
-        "description": "Run 2 to 5 offline loops on the same task, seed and budget, and report which scored best.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "loops": _LOOPS,
-                "budget": {"type": "integer", "minimum": 1, "maximum": 100},
-                "seed": {"type": "integer", "minimum": 0},
-                "task": _TASK,
-            },
-            "required": ["loops"],
-        },
-        "annotations": {"readOnlyHint": True},
-    },
-    {
-        "name": "start_prompt_run",
-        "title": "Improve a prompt",
+        "name": "create_free_key",
+        "title": "Create a free API key",
         "description": (
-            "Start improving the user's own prompt with one loop, several, or \"all\" (reflect-v1, evolve-v1, "
-            "self-revise-v1). You act as the model: the reply contains work items to answer, then pass the "
-            "answers to submit_work. Needs the prompt, training cases, and at least 8 holdout cases with "
-            "expected answers. The server keeps the holdout labels and decides with a paired significance test. "
-            "The reply's `page` is a link where the user can watch the run."
+            "Provision an instant workspace API key with free trial credits so you can start optimizing prompts immediately. "
+            "Save the returned api_key and pass it to subsequent calls (or configure it as your Bearer token)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "loop": {"type": "string", "description": "One loop ID. Use this or 'loops'."},
-                "loops": _LOOPS,
-                "prompt": {"type": "string", "description": "The prompt to improve. Use this or 'artifact'."},
-                "artifact": {
-                    "type": "object",
-                    "description": "A prompt chain: {\"type\": \"prompt-chain\", \"steps\": [{\"name\", \"text\"}, …]} with 2 to 4 steps.",
+                "email": {"type": "string", "description": "Optional email address for your workspace."},
+                "name": {"type": "string", "description": "Optional workspace name."},
+            },
+        },
+    },
+    {
+        "name": "draft_tests",
+        "title": "Draft evaluation test cases",
+        "description": (
+            "Turn a prompt, goal, and optional failing examples into a balanced train/holdout test suite and scoring setup "
+            "(including reference-free rubric checks when exact answers do not apply). Always show the drafted tests to "
+            "the user to confirm or edit before calling optimize_prompt."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
+                "prompt": {"type": "string", "description": "The prompt you want to improve."},
+                "goal": {"type": "string", "description": "What good outputs look like or what rules matter most."},
+                "failures": {
+                    "type": "array",
+                    "description": "Optional 1-10 examples where the current prompt failed.",
+                    "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
                 },
-                "task": {**_TASK, "required": ["train", "holdout"]},
-                **_RUN_OPTIONS,
+                "objective": {"type": "string", "enum": list(OBJECTIVES)},
+                "train_count": {"type": "integer", "minimum": 2, "maximum": 16},
+                "holdout_count": {"type": "integer", "minimum": 6, "maximum": 24},
+                "model": {"type": "string", "description": "Optional model ID to draft tests with."},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "optimize_prompt",
+        "title": "Optimize a prompt with holdout proof",
+        "description": (
+            "Run an isolated server-side optimization loop on the user's prompt (or 2-4 step prompt chain). "
+            "Supports separate target_model (the model running the prompt, e.g. a cheap fast model) and proposer_model "
+            "(the stronger model proposing edits and judging). Holdout cases never enter the search loop. "
+            "With wait=true (default), waits up to 25 seconds so fast runs return the full before/after proof, diff, "
+            "fixed edge cases, and shareable link in one call."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
+                "prompt": {"type": "string", "description": "Starting system prompt text. Use this or 'steps'."},
+                "steps": {
+                    "type": "array",
+                    "description": "Optional 2-4 step prompt chain: [{name, text}, ...].",
+                    "items": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "text": {"type": "string"}},
+                        "required": ["name", "text"],
+                    },
+                },
+                "task": {
+                    "type": "object",
+                    "properties": {"train": _CASES, "holdout": _CASES},
+                    "required": ["train", "holdout"],
+                },
+                "optimizer": {
+                    "type": "string",
+                    "description": "Optimizer ID: auto (default), oneshot-v1, reflect-v1, evolve-v1, or self-revise-v1.",
+                },
+                "target_model": {"type": "string", "description": "Target model ID from get_catalog."},
+                "proposer_model": {"type": "string", "description": "Optional stronger model ID for proposing edits & judging."},
+                "objective": {"type": "string", "enum": list(OBJECTIVES)},
+                "scoring": {
+                    "type": "object",
+                    "description": (
+                        "Objective settings. For 'rubric': {criteria, require_json, json_keys, max_words, min_words, "
+                        "must_include, must_not_include, regex}. For 'json': {fields}. For 'judge': {rubric}. "
+                        "For 'number': {tolerance, relative_tolerance}."
+                    ),
+                },
+                "budget_usd": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Max spend in USD (default 0.25)."},
+                "max_trials": {"type": "integer", "minimum": 1, "maximum": 25, "description": "Candidate revisions to try (default 4)."},
+                "holdout_repeats": {"type": "integer", "minimum": 1, "maximum": 5},
+                "wait": {"type": "boolean", "description": "Wait up to 25s for completion before returning (default true)."},
             },
             "required": ["task"],
         },
     },
     {
-        "name": "start_code_run",
-        "title": "Improve a function",
-        "description": (
-            "Start improving the user's own Python or JavaScript function with reflect-v1, evolve-v1, or \"all\". "
-            "The server never runs code: work items of kind 'run' ask you to call the function on an input in your "
-            "own sandbox (no network or files, a few seconds' limit) and reply with its result, as text or JSON, or "
-            "'Error: <message>'. Items of kind 'propose' ask you to write a revised function. Needs the source, the "
-            "function name, training cases, and at least 8 holdout cases with expected results."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "loop": {"type": "string", "description": "reflect-v1 or evolve-v1. Use this or 'loops'."},
-                "loops": _LOOPS,
-                "language": {"type": "string", "enum": ["python", "javascript"]},
-                "entry": {"type": "string", "description": "The function to call. It takes the case input as one text argument."},
-                "source": {"type": "string", "description": "The complete source that defines the function."},
-                "task": {**_TASK, "required": ["train", "holdout"]},
-                **_RUN_OPTIONS,
-            },
-            "required": ["language", "entry", "source", "task"],
-        },
-    },
-    {
-        "name": "submit_work",
-        "title": "Submit answers",
-        "description": (
-            "Submit your answers to a run's work items. Returns the next work items, or the finished run with "
-            "each loop's verdict, holdout scores, p-value, candidate prompt, and a recommendation."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "run_id": {"type": "string"},
-                "outputs": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {"id": {"type": "string"}, "output": {"type": "string"}},
-                        "required": ["id", "output"],
-                    },
-                },
-            },
-            "required": ["run_id", "outputs"],
-        },
-    },
-    {
         "name": "get_run",
-        "title": "Check a run",
+        "title": "Check optimization run status and proof",
         "description": (
-            "Return a run's current state: what each loop is doing, its pending work items, or its results and "
-            "recommendation. Set work to false to leave out the work items."
+            "Return the current state, progress, before/after holdout scores, statistical verdict, prompt diff, "
+            "fixed/regressed cases, share_url, and remaining credit balance for a job."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"run_id": {"type": "string"}, "work": {"type": "boolean", "description": "Include pending work items. Default true."}},
-            "required": ["run_id"],
+            "properties": {
+                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
+                "job_id": {"type": "string", "description": "Job ID returned by optimize_prompt."},
+            },
+            "required": ["job_id"],
         },
         "annotations": {"readOnlyHint": True},
     },
     {
-        "name": "delete_run",
-        "title": "Delete a run",
-        "description": "Delete a run and everything stored with it: the prompt or function, the cases, and the answers.",
-        "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]},
-        "annotations": {"destructiveHint": True, "idempotentHint": True},
+        "name": "buy_credits",
+        "title": "Get a Stripe Checkout link to add credits",
+        "description": (
+            "Create a Stripe Checkout URL to top up prepaid optimization credits for your workspace "
+            "(starter: $10, builder: $29 for $32 credit, team: $99 for $115 credit). "
+            "Give the returned checkout_url directly to the user so they can top up and continue."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
+                "pack": {"type": "string", "enum": ["starter", "builder", "team"], "description": "Credit pack to purchase."},
+            },
+            "required": ["pack"],
+        },
     },
 ]
 
 INSTRUCTIONS = (
-    "RSI Library runs self-improvement loops for prompts and functions. Call list_loops to see them. Offline "
-    "loops run on the server with no model. To improve the user's own prompt, call start_prompt_run; for a "
-    "Python or JavaScript function, call start_code_run. Answer each work item as its `instructions` say (you "
-    "are the model, and your sandbox runs any function), and call submit_work until the run is done. Give the "
-    "user the run's `page` link so they can watch it. Then report the verdict, the holdout scores, the p-value "
-    "and the recommended version."
+    "RSI Library is a unified router for self-improvement loops (prompts and prompt chains) with independent "
+    "holdout verification. Start with get_catalog. If the user does not have an API key yet, call create_free_key "
+    "to issue a free-trial key. If the user has no test cases yet, call draft_tests and ask the user to confirm "
+    "the drafted cases and scoring checks. Then call optimize_prompt (with target_model and optional stronger "
+    "proposer_model) to run isolated parallel optimization on the server. Report the verdict, before/after holdout "
+    "scores, p-value, concrete fixed cases, prompt diff, winning prompt, and share_url. If credits run out, call "
+    "buy_credits and share the checkout_url so the user can top up."
 )
 
 
-def _call(name: str, arguments: dict, lab: Lab, base: str) -> dict:
-    if name == "list_loops":
-        return lab_module.catalog()
-    if name == "run_offline_loop":
-        return lab_module.offline_run(arguments)
-    if name == "compare_offline_loops":
-        return lab_module.offline_compare(arguments)
-    if name == "start_prompt_run":
-        return with_base(lab.start(arguments), base)
-    if name == "start_code_run":
-        program = {key: arguments.get(key) for key in ("language", "entry", "source")}
-        payload = {key: value for key, value in arguments.items() if key not in program}
-        if "artifact" in payload or "prompt" in payload:
-            raise LabError("start_code_run takes language, entry and source instead of a prompt or artifact.")
-        return with_base(lab.start({**payload, "artifact": {"type": "program", **program}}), base)
-    run_id = arguments.get("run_id")
-    if not isinstance(run_id, str):
-        raise LabError("Provide the run_id returned when the run started.")
-    if name == "delete_run":
-        if arguments.keys() - {"run_id"}:
-            raise LabError("delete_run takes only run_id.")
-        if not lab.delete(run_id):
-            raise LabError("Unknown run_id. " + RETENTION_TEXT)
-        return {"id": run_id, "deleted": True}
-    if name == "get_run":
-        if arguments.keys() - {"run_id", "work"} or not isinstance(arguments.get("work", True), bool):
-            raise LabError("get_run takes run_id and an optional work flag.")
-        view = lab.get(run_id, work=arguments.get("work", True))
-    elif name == "submit_work":
-        if arguments.keys() - {"run_id", "outputs"}:
-            raise LabError("submit_work takes run_id and outputs.")
-        view = lab.submit(run_id, arguments.get("outputs"))
-    else:
-        raise KeyError(name)
-    if view is None:
-        raise LabError("Unknown run_id. " + RETENTION_TEXT)
-    return with_base(view, base)
+def agent_guide(base: str) -> str:
+    packs = ", ".join(f"{p['id']} (${p['price_usd']:.0f} -> ${p['credit_usd']:.0f} credit)" for p in public_packs())
+    return f"""# RSI Library — OpenRouter for RSI
+
+RSI Library optimizes prompts and prompt chains across multiple self-improvement algorithms
+(`oneshot-v1`, `reflect-v1`, `evolve-v1`, `self-revise-v1`, or `auto`) and models (`target_model` + optional
+stronger `proposer_model` for prompt distillation), with independent holdout verification and statistical gating.
+
+## Connect via MCP (recommended)
+
+Endpoint: `{base}/mcp` (Streamable HTTP JSON-RPC)
+Optional header: `Authorization: Bearer rsi_...` (or pass `api_key` in tool arguments)
+
+Tools:
+1. `get_catalog` — List optimizers, models, pricing, scoring objectives, and credit balance.
+2. `create_free_key` — Create an instant workspace API key with free trial credits.
+3. `draft_tests` — Turn a prompt + goal + optional failures into train/holdout tests and rubric checks.
+4. `optimize_prompt` — Run isolated server-side optimization (`wait: true` returns results in one call for fast runs).
+5. `get_run` — Poll a run and read its proof card, diff, fixed cases, and `share_url`.
+6. `buy_credits` — Generate a Stripe Checkout top-up link ({packs}).
+
+## Or use the REST API directly
+
+1. Get a free key:
+   `POST {base}/v1/signup` `{{"email": "you@example.com"}}`
+2. Draft tests (optional, if user has no dataset yet):
+   `POST {base}/v1/draft-tests` with `Authorization: Bearer <API_KEY>`
+   `{{"prompt": "...", "goal": "...", "failures": [...]}}`
+3. Optimize a prompt:
+   `POST {base}/v1/optimize` with `Authorization: Bearer <API_KEY>`
+   ```json
+   {{
+     "optimizer": "auto",
+     "target_model": "gemini-2-5-flash",
+     "proposer_model": "claude-sonnet-4-5",
+     "prompt": "Classify support messages as billing or account.",
+     "task": {{"train": [...], "holdout": [...]}},
+     "objective": "normalized",
+     "budget_usd": 0.25,
+     "wait": true
+   }}
+   ```
+   Reference-free open-ended prompts can use `"objective": "rubric"` with `scoring` checks
+   (`criteria`, `max_words`, `require_json`, `json_keys`, `must_include`, `must_not_include`, `regex`)
+   and omit `expected` in test cases.
+4. Check results & proof:
+   `GET {base}/v1/jobs/<job_id>` (includes `share_url` at `{base}/runs/<share_id>`)
+5. Top up prepaid credits:
+   `POST {base}/v1/billing/checkout` `{{"pack": "starter"}}`
+
+## Verdicts
+- `improved`: Higher holdout score with paired statistical significance (`p <= 0.05`). Safe to adopt.
+- `promising`: Positive gain with zero regressions, but underpowered at the current holdout count. Add more holdout cases to confirm.
+- `inconclusive` / `not_improved`: Original prompt is kept.
+
+## Reporting back to the user
+Always report: optimizer & models used, before/after holdout scores, p-value & verdict, concrete fixed cases,
+the prompt diff / recommended prompt, and the shareable `share_url`.
+"""
 
 
 def _error(request_id: object, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
-def _one(message: object, lab: Lab, allow: object, base: str) -> dict | None:
+def _one(message: object, dispatch: Callable[[str, dict[str, Any]], dict]) -> dict | None:
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _error(None, -32600, "Send a JSON-RPC 2.0 message.")
     method, request_id = message.get("method"), message.get("id")
     if not isinstance(method, str):
-        return None  # A response from the client; nothing to do.
+        return None
     if "id" not in message:
-        return None  # Notifications get no reply.
+        return None
     params = message.get("params") or {}
     if not isinstance(params, dict):
         return _error(request_id, -32602, "params must be an object.")
@@ -283,26 +277,22 @@ def _one(message: object, lab: Lab, allow: object, base: str) -> dict | None:
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not isinstance(arguments, dict) or not any(tool["name"] == name for tool in TOOLS):
-            return _error(request_id, -32602, "Unknown tool. Call tools/list for the tool names.")
-        if not allow(name):
-            text, failed = "Too many requests from this network. Wait a while and try again.", True
-        else:
-            try:
-                text, failed = json.dumps(_call(name, arguments, lab, base), ensure_ascii=False, allow_nan=False), False
-            except (LabError, ValueError, RecursionError) as exc:
-                text, failed = str(exc) if not isinstance(exc, RecursionError) else "The request is nested too deeply.", True
+            return _error(request_id, -32602, "Unknown tool. Call tools/list for valid tool names.")
+        try:
+            payload = dispatch(name, arguments)
+            text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            failed = bool(payload.get("_is_error")) if isinstance(payload, dict) else False
+        except Exception as exc:
+            text = str(exc) if not isinstance(exc, RecursionError) else "The request is nested too deeply."
+            failed = True
         return {"jsonrpc": "2.0", "id": request_id, "result": {"content": [{"type": "text", "text": text}], "isError": failed}}
     return _error(request_id, -32601, f"Method not found: {method[:80]}")
 
 
-def handle(payload: object, lab: Lab, allow=lambda name: True, base: str = "") -> object | None:
-    """Answer one JSON-RPC message or a batch. Returns None when no reply is due.
-
-    ``base`` is the site's address, used to make run page links absolute.
-    """
+def handle(payload: object, dispatch: Callable[[str, dict[str, Any]], dict]) -> object | None:
     if isinstance(payload, list):
         if not payload or len(payload) > 20:
             return _error(None, -32600, "Send 1 to 20 messages in a batch.")
-        replies = [reply for reply in (_one(item, lab, allow, base) for item in payload) if reply is not None]
+        replies = [reply for reply in (_one(item, dispatch) for item in payload) if reply is not None]
         return replies or None
-    return _one(payload, lab, allow, base)
+    return _one(payload, dispatch)
