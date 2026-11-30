@@ -1,5 +1,7 @@
 **
 !rsi_library/
 !rsi_library/**
+!deployment/
+!deployment/models.openrouter.json
 **/__pycache__/
 **/*.pyc
