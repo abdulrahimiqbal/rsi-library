@@ -194,7 +194,8 @@ class Handler(BaseHTTPRequestHandler):
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def _asset(self, filename: str, media_type: str, *, status: int = 200, noindex: bool = False) -> None:
         data, etag = _static(filename)
@@ -281,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def do_HEAD(self) -> None:
+        self._handle(write=False)
 
     def do_GET(self) -> None:
         self._handle(write=False)
