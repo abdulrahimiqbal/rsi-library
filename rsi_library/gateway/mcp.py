@@ -1,8 +1,9 @@
-"""Streamable HTTP Model Context Protocol (MCP) server for RSI Library.
+"""Streamable HTTP Model Context Protocol (MCP) server bridging chat to Modal GPU RSI.
 
-Exposes 6 focused tools so any chat assistant or coding agent (Claude, ChatGPT,
-Cursor, Claude Code, Antigravity) can draft tests, run isolated server-side prompt
-optimizations across models/optimizers, inspect holdout proof, and top up credits.
+Exposes 7 focused tools so Claude, ChatGPT, Cursor, Claude Code, or Antigravity
+can launch real GPU Deep-Learning RSI loops (`autoresearch`, `kernel-evolve`,
+`rlvr-grpo`, `selfplay-sft`) as well as fast inference loops, monitor live curves,
+download trained artifacts/code, and top up prepaid credits.
 """
 
 from __future__ import annotations
@@ -11,10 +12,12 @@ import json
 from typing import Any, Callable
 
 from .billing import public_packs
+from .dl_loops import BASE_LLM_MODELS, DL_LOOP_IDS
 from .methods import OBJECTIVES
+from .modal_client import GPU_TIERS
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_INFO = {"name": "rsi-library", "title": "RSI Library — OpenRouter for RSI", "version": "1.0.0"}
+SERVER_INFO = {"name": "rsi-library", "title": "RSI Library — Deep Learning via RSI", "version": "2.0.0"}
 
 _CASES = {
     "type": "array",
@@ -22,7 +25,7 @@ _CASES = {
         "type": "object",
         "properties": {
             "input": {"type": "string"},
-            "expected": {"type": "string", "description": "Expected output (optional when objective is 'rubric' or 'judge')."},
+            "expected": {"type": "string", "description": "Expected output (optional for rubric/judge)."},
         },
         "required": ["input"],
     },
@@ -31,126 +34,135 @@ _CASES = {
 TOOLS = [
     {
         "name": "get_catalog",
-        "title": "List optimizers, models, and pricing",
+        "title": "List Deep-Learning RSI loops, GPUs, models, and pricing",
         "description": (
-            "List available RSI optimizers (auto, oneshot-v1, reflect-v1, evolve-v1, self-revise-v1), "
-            "target and proposer models with pricing, scoring objectives, credit packs, and your remaining balance "
-            "if an api_key or Authorization header is provided."
+            "List all 4 Modal GPU Deep-Learning RSI loops (autoresearch, kernel-evolve, rlvr-grpo, selfplay-sft), "
+            "available NVIDIA GPU tiers (T4, L4, A10G, A100) with per-minute pricing, prompt optimizers, LLM models, "
+            "credit packs, and your remaining credit balance."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "api_key": {"type": "string", "description": "Optional workspace API key (rsi_...) if not sent in Authorization header."},
+                "api_key": {"type": "string", "description": "Optional workspace API key (rsi_...) if not sent via Authorization header."},
             },
         },
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "create_free_key",
-        "title": "Create a free API key",
+        "title": "Create an instant free-trial API key",
         "description": (
-            "Provision an instant workspace API key with free trial credits so you can start optimizing prompts immediately. "
-            "Save the returned api_key and pass it to subsequent calls (or configure it as your Bearer token)."
+            "Provision an instant workspace API key with free trial credits so you can launch GPU or prompt RSI loops immediately."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "email": {"type": "string", "description": "Optional email address for your workspace."},
+                "email": {"type": "string", "description": "Optional email address."},
                 "name": {"type": "string", "description": "Optional workspace name."},
             },
+        },
+    },
+    {
+        "name": "launch_dl_loop",
+        "title": "Launch a Modal GPU Deep-Learning RSI loop",
+        "description": (
+            "Launch one of the 4 serverless Modal GPU Deep-Learning RSI loops:\n"
+            "- autoresearch: evolve PyTorch train.py to minimize held-out val_loss\n"
+            "- kernel-evolve: evolve faster Triton/PyTorch GPU kernels verified via torch.allclose + CUDA timing\n"
+            "- rlvr-grpo: RL-finetune real Qwen LoRA weights against a deterministic verifier\n"
+            "- selfplay-sft: generate failure-targeted data & iteratively fine-tune a Qwen LoRA student\n"
+            "Omit code/task to use the built-in real GPU benchmark starter for that loop. "
+            "Returns job_id and a live share_url where the user can watch the metric curve climb and download the winning train.py, kernel.py, or LoRA zip."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string"},
+                "loop": {"type": "string", "enum": list(DL_LOOP_IDS)},
+                "gpu": {"type": "string", "enum": list(GPU_TIERS), "description": "NVIDIA GPU tier (default L4)."},
+                "goal": {"type": "string", "description": "Plain-English optimization objective."},
+                "max_trials": {"type": "integer", "minimum": 1, "maximum": 15, "description": "RSI iterations to run (default 2-3)."},
+                "target_score": {"type": "number", "description": "Optional early-stop target (val_loss ceiling, speedup_x, or holdout accuracy)."},
+                "budget_usd": {"type": "number", "minimum": 0, "maximum": 200, "description": "Hard spend cap in USD (default 2.0)."},
+                "proposer_model": {"type": "string", "description": "Optional proposer model ID."},
+                "code": {"type": "string", "description": "For autoresearch: starting PyTorch train.py source (optional; defaults to built-in Transformer starter)."},
+                "time_budget_sec": {"type": "integer", "minimum": 8, "maximum": 120, "description": "For autoresearch: seconds per GPU training run (default 20)."},
+                "reference_code": {"type": "string", "description": "For kernel-evolve: Python source defining reference_op(x)."},
+                "candidate_code": {"type": "string", "description": "For kernel-evolve: starting candidate_op(x)."},
+                "base_model": {"type": "string", "enum": list(BASE_LLM_MODELS), "description": "For rlvr-grpo/selfplay-sft: base HuggingFace model."},
+                "system_prompt": {"type": "string", "description": "For rlvr-grpo/selfplay-sft: task instruction."},
+                "objective": {"type": "string", "enum": ["normalized", "exact", "contains", "number", "json", "rubric"]},
+                "scoring": {"type": "object"},
+                "task": {"type": "object", "properties": {"train": _CASES, "holdout": _CASES}},
+                "steps": {"type": "integer", "minimum": 1, "maximum": 10, "description": "For rlvr-grpo: GRPO steps per trial."},
+                "group_size": {"type": "integer", "minimum": 2, "maximum": 6, "description": "For rlvr-grpo: rollouts per prompt."},
+                "epochs": {"type": "integer", "minimum": 1, "maximum": 8, "description": "For selfplay-sft: SFT epochs per round."},
+                "wait": {"type": "boolean", "description": "Wait up to 25s before returning (default false for GPU jobs so you get the live link immediately)."},
+            },
+            "required": ["loop"],
         },
     },
     {
         "name": "draft_tests",
         "title": "Draft evaluation test cases",
         "description": (
-            "Turn a prompt, goal, and optional failing examples into a balanced train/holdout test suite and scoring setup "
-            "(including reference-free rubric checks when exact answers do not apply). Always show the drafted tests to "
-            "the user to confirm or edit before calling optimize_prompt."
+            "Generate a balanced train/holdout test suite and scoring setup (including reference-free rubric checks) "
+            "from a prompt or goal and optional failing examples."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
-                "prompt": {"type": "string", "description": "The prompt you want to improve."},
-                "goal": {"type": "string", "description": "What good outputs look like or what rules matter most."},
-                "failures": {
-                    "type": "array",
-                    "description": "Optional 1-10 examples where the current prompt failed.",
-                    "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
-                },
+                "api_key": {"type": "string"},
+                "prompt": {"type": "string"},
+                "goal": {"type": "string"},
+                "failures": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
                 "objective": {"type": "string", "enum": list(OBJECTIVES)},
                 "train_count": {"type": "integer", "minimum": 2, "maximum": 16},
                 "holdout_count": {"type": "integer", "minimum": 6, "maximum": 24},
-                "model": {"type": "string", "description": "Optional model ID to draft tests with."},
+                "model": {"type": "string"},
             },
             "required": ["prompt"],
         },
     },
     {
         "name": "optimize_prompt",
-        "title": "Optimize a prompt with holdout proof",
+        "title": "Run a fast no-GPU prompt/workflow RSI loop",
         "description": (
-            "Run an isolated server-side optimization loop on the user's prompt (or 2-4 step prompt chain). "
-            "Supports separate target_model (the model running the prompt, e.g. a cheap fast model) and proposer_model "
-            "(the stronger model proposing edits and judging). Holdout cases never enter the search loop. "
-            "With wait=true (default), waits up to 25 seconds so fast runs return the full before/after proof, diff, "
-            "fixed edge cases, and shareable link in one call."
+            "Run an inference-only prompt or prompt-chain optimization loop (oneshot-v1, reflect-v1, evolve-v1, self-revise-v1, auto) "
+            "with separate target_model and proposer_model plus blind holdout verification."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
-                "prompt": {"type": "string", "description": "Starting system prompt text. Use this or 'steps'."},
-                "steps": {
-                    "type": "array",
-                    "description": "Optional 2-4 step prompt chain: [{name, text}, ...].",
-                    "items": {
-                        "type": "object",
-                        "properties": {"name": {"type": "string"}, "text": {"type": "string"}},
-                        "required": ["name", "text"],
-                    },
-                },
-                "task": {
-                    "type": "object",
-                    "properties": {"train": _CASES, "holdout": _CASES},
-                    "required": ["train", "holdout"],
-                },
-                "optimizer": {
-                    "type": "string",
-                    "description": "Optimizer ID: auto (default), oneshot-v1, reflect-v1, evolve-v1, or self-revise-v1.",
-                },
-                "target_model": {"type": "string", "description": "Target model ID from get_catalog."},
-                "proposer_model": {"type": "string", "description": "Optional stronger model ID for proposing edits & judging."},
+                "api_key": {"type": "string"},
+                "prompt": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]}},
+                "task": {"type": "object", "properties": {"train": _CASES, "holdout": _CASES}, "required": ["train", "holdout"]},
+                "optimizer": {"type": "string"},
+                "target_model": {"type": "string"},
+                "proposer_model": {"type": "string"},
                 "objective": {"type": "string", "enum": list(OBJECTIVES)},
-                "scoring": {
-                    "type": "object",
-                    "description": (
-                        "Objective settings. For 'rubric': {criteria, require_json, json_keys, max_words, min_words, "
-                        "must_include, must_not_include, regex}. For 'json': {fields}. For 'judge': {rubric}. "
-                        "For 'number': {tolerance, relative_tolerance}."
-                    ),
-                },
-                "budget_usd": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Max spend in USD (default 0.25)."},
-                "max_trials": {"type": "integer", "minimum": 1, "maximum": 25, "description": "Candidate revisions to try (default 4)."},
+                "scoring": {"type": "object"},
+                "budget_usd": {"type": "number", "minimum": 0, "maximum": 1000},
+                "max_trials": {"type": "integer", "minimum": 1, "maximum": 25},
                 "holdout_repeats": {"type": "integer", "minimum": 1, "maximum": 5},
-                "wait": {"type": "boolean", "description": "Wait up to 25s for completion before returning (default true)."},
+                "wait": {"type": "boolean"},
             },
             "required": ["task"],
         },
     },
     {
         "name": "get_run",
-        "title": "Check optimization run status and proof",
+        "title": "Check run progress, live metric curve, and downloadable artifact",
         "description": (
-            "Return the current state, progress, before/after holdout scores, statistical verdict, prompt diff, "
-            "fixed/regressed cases, share_url, and remaining credit balance for a job."
+            "Return current state, progress trace, before/after metrics (val_loss, speedup, or holdout accuracy), "
+            "code/prompt diff, share_url, download_url (train.py / kernel.py / LoRA .zip), and remaining credit balance."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
-                "job_id": {"type": "string", "description": "Job ID returned by optimize_prompt."},
+                "api_key": {"type": "string"},
+                "job_id": {"type": "string"},
             },
             "required": ["job_id"],
         },
@@ -158,17 +170,16 @@ TOOLS = [
     },
     {
         "name": "buy_credits",
-        "title": "Get a Stripe Checkout link to add credits",
+        "title": "Generate a Stripe Checkout link to add credits",
         "description": (
-            "Create a Stripe Checkout URL to top up prepaid optimization credits for your workspace "
-            "(starter: $10, builder: $29 for $32 credit, team: $99 for $115 credit). "
-            "Give the returned checkout_url directly to the user so they can top up and continue."
+            "Create a Stripe Checkout URL to top up prepaid GPU & model credits "
+            "(starter: $10, builder: $29 for $32 credit, team: $99 for $115 credit)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "api_key": {"type": "string", "description": "Workspace API key (optional if sent via Authorization header)."},
-                "pack": {"type": "string", "enum": ["starter", "builder", "team"], "description": "Credit pack to purchase."},
+                "api_key": {"type": "string"},
+                "pack": {"type": "string", "enum": ["starter", "builder", "team"]},
             },
             "required": ["pack"],
         },
@@ -176,74 +187,65 @@ TOOLS = [
 ]
 
 INSTRUCTIONS = (
-    "RSI Library is a unified router for self-improvement loops (prompts and prompt chains) with independent "
-    "holdout verification. Start with get_catalog. If the user does not have an API key yet, call create_free_key "
-    "to issue a free-trial key. If the user has no test cases yet, call draft_tests and ask the user to confirm "
-    "the drafted cases and scoring checks. Then call optimize_prompt (with target_model and optional stronger "
-    "proposer_model) to run isolated parallel optimization on the server. Report the verdict, before/after holdout "
-    "scores, p-value, concrete fixed cases, prompt diff, winning prompt, and share_url. If credits run out, call "
-    "buy_credits and share the checkout_url so the user can top up."
+    "RSI Library bridges chat directly to real GPU-backed Deep-Learning Recursive Self-Improvement loops on Modal GPUs "
+    "(autoresearch for PyTorch train.py, kernel-evolve for Triton GPU kernels, rlvr-grpo for verifiable RL LoRA weights, "
+    "and selfplay-sft for iterative LoRA distillation) plus fast no-GPU prompt loops. "
+    "Call get_catalog first. Call create_free_key if the user has no key yet. Use launch_dl_loop for GPU deep-learning loops "
+    "(and immediately give the user the share_url so they can watch the live metric curve climb), then poll get_run and share "
+    "the before/after proof, diff, and download_url. Call buy_credits whenever credits run low."
 )
 
 
 def agent_guide(base: str) -> str:
     packs = ", ".join(f"{p['id']} (${p['price_usd']:.0f} -> ${p['credit_usd']:.0f} credit)" for p in public_packs())
-    return f"""# RSI Library — OpenRouter for RSI
+    return f"""# RSI Library — Autonomous Deep Learning via RSI (from Chat or API)
 
-RSI Library optimizes prompts and prompt chains across multiple self-improvement algorithms
-(`oneshot-v1`, `reflect-v1`, `evolve-v1`, `self-revise-v1`, or `auto`) and models (`target_model` + optional
-stronger `proposer_model` for prompt distillation), with independent holdout verification and statistical gating.
+RSI Library runs real GPU-backed Deep-Learning Recursive Self-Improvement loops on serverless Modal GPUs
+(`T4`, `L4`, `A10G`, `A100`) — metered per GPU-second and proposer token from one prepaid credit balance.
+
+## 4 Deep-Learning GPU Loops
+- `autoresearch`: Evolve PyTorch `train.py` (architecture, optimizer, LR schedule) to minimize held-out `val_loss`.
+- `kernel-evolve`: Evolve fused Triton / PyTorch GPU kernels verified via `torch.allclose` and CUDA-event speedup.
+- `rlvr-grpo`: Run GRPO verifiable RL fine-tuning on Qwen LoRA weights against a deterministic verifier (downloadable `.zip`).
+- `selfplay-sft`: Synthesize failure-targeted training data & iteratively fine-tune a Qwen LoRA specialist (downloadable `.zip`).
+*(Plus fast no-GPU prompt/workflow loops: `oneshot-v1`, `reflect-v1`, `evolve-v1`, `self-revise-v1`, `auto`.)*
 
 ## Connect via MCP (recommended)
 
 Endpoint: `{base}/mcp` (Streamable HTTP JSON-RPC)
-Optional header: `Authorization: Bearer rsi_...` (or pass `api_key` in tool arguments)
+Header: `Authorization: Bearer rsi_...` (or pass `api_key` in tool args)
 
 Tools:
-1. `get_catalog` — List optimizers, models, pricing, scoring objectives, and credit balance.
-2. `create_free_key` — Create an instant workspace API key with free trial credits.
-3. `draft_tests` — Turn a prompt + goal + optional failures into train/holdout tests and rubric checks.
-4. `optimize_prompt` — Run isolated server-side optimization (`wait: true` returns results in one call for fast runs).
-5. `get_run` — Poll a run and read its proof card, diff, fixed cases, and `share_url`.
-6. `buy_credits` — Generate a Stripe Checkout top-up link ({packs}).
+1. `get_catalog` — Inspect GPU loops, NVIDIA GPU pricing, models, and credit balance.
+2. `create_free_key` — Create an instant free-trial workspace key.
+3. `launch_dl_loop` — Launch `autoresearch`, `kernel-evolve`, `rlvr-grpo`, or `selfplay-sft` on Modal GPU.
+4. `draft_tests` — Draft train/holdout tests & rubric checks.
+5. `optimize_prompt` — Run a fast no-GPU prompt optimization loop.
+6. `get_run` — Poll live progress, metric curve, code/prompt diff, `share_url`, and `download_url`.
+7. `buy_credits` — Generate a Stripe Checkout top-up link ({packs}).
 
-## Or use the REST API directly
+## Or call the REST API directly
 
-1. Get a free key:
-   `POST {base}/v1/signup` `{{"email": "you@example.com"}}`
-2. Draft tests (optional, if user has no dataset yet):
-   `POST {base}/v1/draft-tests` with `Authorization: Bearer <API_KEY>`
-   `{{"prompt": "...", "goal": "...", "failures": [...]}}`
-3. Optimize a prompt:
+1. Get an instant key:
+   `POST {base}/v1/signup` `{{}}`
+2. Launch a Modal GPU Deep-Learning loop:
    `POST {base}/v1/optimize` with `Authorization: Bearer <API_KEY>`
    ```json
    {{
-     "optimizer": "auto",
-     "target_model": "gemini-2-5-flash",
-     "proposer_model": "claude-sonnet-4-5",
-     "prompt": "Classify support messages as billing or account.",
-     "task": {{"train": [...], "holdout": [...]}},
-     "objective": "normalized",
-     "budget_usd": 0.25,
-     "wait": true
+     "loop": "autoresearch",
+     "gpu": "L4",
+     "max_trials": 3,
+     "time_budget_sec": 20,
+     "budget_usd": 1.0
    }}
    ```
-   Reference-free open-ended prompts can use `"objective": "rubric"` with `scoring` checks
-   (`criteria`, `max_words`, `require_json`, `json_keys`, `must_include`, `must_not_include`, `regex`)
-   and omit `expected` in test cases.
-4. Check results & proof:
-   `GET {base}/v1/jobs/<job_id>` (includes `share_url` at `{base}/runs/<share_id>`)
-5. Top up prepaid credits:
+   (Omit `code`/`task` to run the built-in real GPU benchmark starter, or pass your own `code`, `reference_code`, or `task`.)
+3. Watch live / fetch results & download winning weights/code:
+   - Live proof page: `{base}/runs/<share_id>`
+   - Status JSON: `GET {base}/v1/jobs/<job_id>`
+   - Download artifact (`train.py`, `kernel.py`, or LoRA `.zip`): `GET {base}/v1/jobs/<job_id>/artifact`
+4. Top up prepaid credits:
    `POST {base}/v1/billing/checkout` `{{"pack": "starter"}}`
-
-## Verdicts
-- `improved`: Higher holdout score with paired statistical significance (`p <= 0.05`). Safe to adopt.
-- `promising`: Positive gain with zero regressions, but underpowered at the current holdout count. Add more holdout cases to confirm.
-- `inconclusive` / `not_improved`: Original prompt is kept.
-
-## Reporting back to the user
-Always report: optimizer & models used, before/after holdout scores, p-value & verdict, concrete fixed cases,
-the prompt diff / recommended prompt, and the shareable `share_url`.
 """
 
 

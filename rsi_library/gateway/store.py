@@ -647,6 +647,12 @@ class Store:
         req = view["request"]
         return {
             "share_id": view["share_id"],
+            "kind": req.get("kind") or "prompt",
+            "loop": req.get("loop") or req.get("method"),
+            "gpu": req.get("gpu"),
+            "base_model": req.get("base_model"),
+            "goal": req.get("goal"),
+            "target_score": req.get("target_score"),
             "state": view["state"],
             "error": view["error"],
             "progress": view["progress"],

@@ -1,4 +1,4 @@
-"""Operate the RSI Library gateway, workspaces, billing credits, and worker."""
+"""Operate the RSI Library gateway, Modal GPU worker bridge, workspaces, and billing."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .api import Gateway
 from .billing import StripeBilling
+from .modal_client import ModalClient
 from .providers import load_models
 from .routing import load_adapters, load_evidence
 from .store import HOSTED_OWNER_ID, MAX_COST_MICROUSD, Store, StoreError
@@ -56,7 +57,11 @@ def _serve(args, store, adapters, models, evidence, worker: Worker | None = None
         if worker is not None:
             worker_thread = threading.Thread(target=worker.run, daemon=True)
             worker_thread.start()
-        print(f"RSI Library listening on {gateway.server_address[0]}:{gateway.server_port} (mode={gateway.mode})", flush=True)
+        print(
+            f"RSI Library listening on {gateway.server_address[0]}:{gateway.server_port} "
+            f"(mode={gateway.mode}, modal={gateway.modal_client.enabled})",
+            flush=True,
+        )
         if getattr(args, "open", False):
             webbrowser.open_new_tab(f"http://127.0.0.1:{gateway.server_port}")
 
@@ -120,17 +125,21 @@ def _hosted(args, store: Store) -> None:
     adapters = load_adapters(os.environ.get("RSI_METHOD_ADAPTERS", ""))
     evidence = load_evidence(args.evidence, config_json=os.environ.get("RSI_ROUTING_EVIDENCE_JSON"))
     free_trial = _microusd_env("RSI_FREE_TRIAL_MICROUSD")
+    modal_client = ModalClient.from_env()
     _serve(
-        args, store, adapters, models, evidence, Worker(store, adapters, models), drain=40,
+        args, store, adapters, models, evidence,
+        Worker(store, adapters, models, modal_client=modal_client),
+        drain=40,
         operator_workspace=HOSTED_OWNER_ID if token_hash else None,
         trust_proxy=bool(os.environ.get("RAILWAY_ENVIRONMENT_ID")) or os.environ.get("RSI_TRUST_PROXY") == "1",
-        free_trial_microusd=500_000 if free_trial is None else free_trial,
+        free_trial_microusd=1_000_000 if free_trial is None else free_trial,
         billing=StripeBilling.from_env(),
+        modal_client=modal_client,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="rsi-gateway", description="Operate the RSI Library gateway and billing ledger.")
+    parser = argparse.ArgumentParser(prog="rsi-gateway", description="Operate RSI Library gateway, Modal GPU bridge, and billing.")
     parser.add_argument("--db", default=os.environ.get("RSI_DB", "rsi-data/gateway.db"))
     parser.add_argument("--models", default=os.environ.get("RSI_MODEL_CONFIG"))
     parser.add_argument("--evidence", default=os.environ.get("RSI_ROUTING_EVIDENCE"))
@@ -163,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     server = commands.add_parser("serve", help="serve the gateway API, MCP server, and web app")
     server.add_argument("--host", default=os.environ.get("RSI_HOST", "127.0.0.1"))
     server.add_argument("--port", type=int, default=8766)
-    demo = commands.add_parser("demo", help="run locally with a simulated model and zero spend")
+    demo = commands.add_parser("demo", help="run locally with simulated proposer (and live Modal GPUs if configured)")
     demo.add_argument("--port", type=int, default=8766)
     demo.add_argument("--open", action="store_true", help="open the workbench in your browser")
     demo.set_defaults(host="127.0.0.1")
@@ -176,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
             _hosted_storage(path)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         store = Store(path, site_spend_limit_microusd=_microusd_env("RSI_SITE_SPEND_LIMIT_MICROUSD"))
+        modal_client = ModalClient.from_env()
         if args.command == "workspace":
             _print({"id": store.create_workspace(args.name, args.spend_limit_microusd)})
         elif args.command == "key":
@@ -201,13 +211,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "demo":
             adapters = load_adapters()
             models = load_models(None, demo=True)
-            demo_workspace = store.create_workspace("Local demo", spend_limit_microusd=1_000_000)
+            demo_workspace = store.create_workspace("Local demo", spend_limit_microusd=2_000_000)
             key_info = store.create_key(demo_workspace)
             _print({"workspace_id": demo_workspace, **key_info})
             _serve(
-                args, store, adapters, models, [], Worker(store, adapters, models),
-                operator_workspace=demo_workspace, free_trial_microusd=500_000,
-                billing=StripeBilling.from_env(),
+                args, store, adapters, models, [],
+                Worker(store, adapters, models, modal_client=modal_client),
+                operator_workspace=demo_workspace, free_trial_microusd=1_000_000,
+                billing=StripeBilling.from_env(), modal_client=modal_client,
             )
         elif args.command == "hosted":
             _hosted(args, store)
@@ -224,14 +235,14 @@ def main(argv: list[str] | None = None) -> int:
                     load_evidence(args.evidence, config_json=os.environ.get("RSI_ROUTING_EVIDENCE_JSON")),
                     operator_workspace=os.environ.get("RSI_OPERATOR_WORKSPACE") or None,
                     trust_proxy=os.environ.get("RSI_TRUST_PROXY") == "1",
-                    free_trial_microusd=500_000 if free_trial is None else free_trial,
-                    billing=StripeBilling.from_env(),
+                    free_trial_microusd=1_000_000 if free_trial is None else free_trial,
+                    billing=StripeBilling.from_env(), modal_client=modal_client,
                 )
             else:
                 missing = [model.api_key_env for model in models.values() if not model.available()]
                 if missing:
                     raise ValueError("Missing worker credentials: " + ", ".join(sorted(set(missing))))
-                worker = Worker(store, adapters, models)
+                worker = Worker(store, adapters, models, modal_client=modal_client)
                 signal.signal(signal.SIGINT, lambda *_: worker.stop.set())
                 signal.signal(signal.SIGTERM, lambda *_: worker.stop.set())
                 worker.run()

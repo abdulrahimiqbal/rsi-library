@@ -1,4 +1,4 @@
-"""Unified HTTP API, Streamable HTTP MCP endpoint, and Stripe webhook server."""
+"""Unified HTTP API, Streamable HTTP MCP endpoint, Modal GPU artifact proxy, and Stripe webhook server."""
 
 from __future__ import annotations
 
@@ -16,7 +16,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import mcp
 from .billing import BillingError, StripeBilling, get_pack, parse_completed_checkout, public_packs
+from .dl_loops import BASE_LLM_MODELS, DL_LOOP_IDS, dl_catalog, validate_dl_request
 from .methods import draft_tests, evidence_policy, objectives as method_objectives, validate_request
+from .modal_client import ModalClient, ModalError, public_gpu_tiers
 from .providers import Model, ProviderError
 from .routing import Adapter, choose, pick_proposer_model
 from .store import BudgetExceeded, Conflict, InvalidInput, Store, StoreError
@@ -35,11 +37,11 @@ _PAGE_CSP = (
 _STATIC: dict[str, tuple[bytes, str]] = {}
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?")
 _GUIDE_PATHS = {"/llms.txt", "/agents.md", "/AGENTS.md"}
-_JOB_PATH = re.compile(r"/v1/(?:jobs|runs)/(job_[a-f0-9]{32})(/cancel)?")
-_SHARE_API_PATH = re.compile(r"/v1/share/(shr_[a-f0-9]{32})")
+_JOB_PATH = re.compile(r"/v1/(?:jobs|runs)/(job_[a-f0-9]{32})(/cancel|/artifact)?")
+_SHARE_API_PATH = re.compile(r"/v1/share/(shr_[a-f0-9]{32})(/artifact)?")
 _SHARE_PAGE_PATH = re.compile(r"/runs/(shr_[a-f0-9]{32})")
 _IDEMPOTENCY = re.compile(r"[A-Za-z0-9._-]{1,128}")
-_MAX_BODY = 160 * 1024
+_MAX_BODY = 200 * 1024
 _MAX_SIGNUP_BODY = 8 * 1024
 _MAX_WEBHOOK_BODY = 256 * 1024
 _LIMIT = 32
@@ -78,30 +80,40 @@ class _RateLimit:
             return True
 
 
-def _with_share_url(job: dict, base: str) -> dict:
+def _with_links(job: dict, base: str) -> dict:
+    out = dict(job)
     share_id = job.get("share_id")
     if share_id:
-        return {**job, "share_url": f"{base}/runs/{share_id}"}
-    return job
+        out["share_url"] = f"{base}/runs/{share_id}"
+    res = job.get("result")
+    if isinstance(res, dict) and (res.get("checkpoint_id") or res.get("winner_code") or res.get("download_filename")):
+        out["download_url"] = f"{base}/v1/jobs/{job['id']}/artifact"
+        if share_id:
+            out["share_download_url"] = f"{base}/v1/share/{share_id}/artifact"
+    return out
 
 
 def _summary(job: dict, base: str) -> dict:
     request, result = job["request"], job["result"]
     request_summary = {
         field: request[field]
-        for field in ("method", "model", "proposer_model", "objective", "budget", "data_policy", "_routing")
+        for field in ("kind", "method", "loop", "gpu", "model", "proposer_model", "base_model", "objective", "budget", "data_policy", "_routing")
         if field in request
     }
-    request_summary["artifact"] = {"type": request["artifact"]["type"]}
+    request_summary["artifact"] = {"type": (request.get("artifact") or {}).get("type", request.get("loop") or "prompt")}
     result_summary = None if result is None else {
         field: result[field]
-        for field in ("method", "baseline_holdout", "candidate_holdout", "accepted", "routing")
+        for field in (
+            "kind", "method", "metric_name", "direction", "gpu_tier", "gpu_name", "gpu_seconds_total",
+            "baseline_metric", "candidate_metric", "baseline_holdout", "candidate_holdout",
+            "accepted", "routing", "checkpoint_id", "download_filename",
+        )
         if field in result
     }
     if result_summary is not None and isinstance(result.get("evidence"), dict):
         result_summary["verdict"] = result["evidence"].get("verdict")
         result_summary["p_value"] = result["evidence"].get("p_value")
-    return _with_share_url({**job, "request": request_summary, "result": result_summary}, base)
+    return _with_links({**job, "request": request_summary, "result": result_summary}, base)
 
 
 class Gateway(ThreadingHTTPServer):
@@ -115,6 +127,7 @@ class Gateway(ThreadingHTTPServer):
         trust_proxy: bool = False,
         free_trial_microusd: int = 500_000,
         billing: StripeBilling | None = None,
+        modal_client: ModalClient | None = None,
     ):
         self.store = store
         self.adapters = adapters
@@ -124,6 +137,7 @@ class Gateway(ThreadingHTTPServer):
         self.trust_proxy = trust_proxy
         self.free_trial_microusd = free_trial_microusd
         self.billing = billing if billing is not None else StripeBilling.from_env()
+        self.modal_client = modal_client if modal_client is not None else ModalClient.from_env()
         self.signup_limit = _RateLimit(per_client=10, total=200, window_seconds=3600)
         self.mcp_limit = _RateLimit(per_client=300, total=10_000, window_seconds=3600)
         self.slots = threading.BoundedSemaphore(_LIMIT)
@@ -157,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
-        self.connection.settimeout(40)
+        self.connection.settimeout(60)
 
     def log_message(self, format, *args) -> None:
         pass
@@ -171,10 +185,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _write(
         self, status: int, data: bytes, media_type: str, *, cache: str = "no-store", etag: str | None = None,
-        noindex: bool = False,
+        noindex: bool = False, extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.send_response(status)
-        binary = media_type.startswith(("font/", "image/"))
+        binary = media_type.startswith(("font/", "image/", "application/zip", "application/octet-stream"))
         self.send_header("Content-Type", media_type if binary else media_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
@@ -193,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -301,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(402, str(exc), billing_url=f"{self._base()}/#billing", packs=public_packs())
         except (InvalidInput, ValueError, RecursionError) as exc:
             self._error(400, str(exc) if not isinstance(exc, RecursionError) else "The request is nested too deeply.")
-        except BillingError as exc:
+        except (BillingError, ModalError) as exc:
             self._error(503, str(exc))
         except ProviderError as exc:
             self._error(502, str(exc))
@@ -319,10 +335,14 @@ class Handler(BaseHTTPRequestHandler):
         base = self._base()
         return {
             "mode": self.server.mode,
+            "modal_enabled": self.server.modal_client.enabled,
             "stripe_enabled": self.server.billing.enabled,
             "free_trial_microusd": self.server.free_trial_microusd,
+            "dl_loops": dl_catalog(),
+            "gpu_tiers": public_gpu_tiers(self.server.modal_client.billing_multiplier),
+            "base_llm_models": list(BASE_LLM_MODELS),
             "optimizers": [
-                {"id": "auto", "name": "Auto route", "description": "Pick the best optimizer for your artifact, budget, and measured benchmarks.", "artifact_types": ["prompt", "prompt-chain"]},
+                {"id": "auto", "name": "Auto route", "description": "Pick the best prompt optimizer for your budget and artifact.", "artifact_types": ["prompt", "prompt-chain"]},
                 *[adapter.metadata for adapter in self.server.adapters.values()],
             ],
             "methods": [adapter.metadata for adapter in self.server.adapters.values()],
@@ -344,32 +364,79 @@ class Handler(BaseHTTPRequestHandler):
             current = self.server.store.get(workspace_id, job_id)
         return current or {}
 
+    def _serve_artifact(self, result: dict | None) -> None:
+        if not isinstance(result, dict):
+            self._error(404, "No downloadable artifact is available for this run yet.")
+            return
+        ckpt = result.get("checkpoint_id")
+        if ckpt:
+            data, filename = self.server.modal_client.download_artifact(ckpt)
+            self._write(200, data, "application/zip", extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+            return
+        code = result.get("winner_code")
+        if isinstance(code, str) and code:
+            filename = re.sub(r"[^A-Za-z0-9._-]", "_", str(result.get("download_filename") or "winner.py"))
+            self._write(200, code.encode("utf-8"), "text/x-python", extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+            return
+        self._error(404, "This run does not have a downloadable code or LoRA artifact.")
+
     def _submit_optimization(self, workspace_id: str, raw_payload: dict, *, idempotency_key: str | None = None, wait: bool = False) -> tuple[int, dict]:
         body = dict(raw_payload)
         if "wait" in body:
             wait = bool(body.pop("wait"))
-        request = validate_request(body, extra_method_ids=self.server.adapters.keys())
         store = self.server.store
-        if idempotency_key is not None:
-            previous = store.find_submission(workspace_id, idempotency_key, request)
-            if previous is not None:
-                return 200, _with_share_url(previous, self._base())
-        route = choose(request, self.server.adapters, self.server.models, self.server.evidence)
-        needed = route["reserved_per_call_microusd"]
-        if needed > 0:
+        base = self._base()
+        chosen_loop = body.get("loop") or body.get("method") or body.get("optimizer")
+        is_dl = body.get("kind") == "dl" or chosen_loop in DL_LOOP_IDS
+
+        if is_dl:
+            if not self.server.modal_client.enabled:
+                raise ModalError("Modal GPU runner is not configured on this server yet (set RSI_MODAL_BASE_URL and RSI_MODAL_SHARED_SECRET).")
+            request = validate_dl_request(body)
+            if idempotency_key is not None:
+                previous = store.find_submission(workspace_id, idempotency_key, request)
+                if previous is not None:
+                    return 200, _with_links(previous, base)
+            proposer = pick_proposer_model(self.server.models, requested=request.get("proposer_model"))
+            min_gpu_reserve = self.server.modal_client.reservation_for_trial(request["gpu"], 45)
             ws_usage = store.usage(workspace_id)
-            if ws_usage["remaining_microusd"] < needed:
+            if ws_usage["remaining_microusd"] < min_gpu_reserve:
                 raise BudgetExceeded(
-                    f"Insufficient credits (${ws_usage['remaining_microusd'] / 1_000_000:.2f} remaining). "
-                    "Top up your balance to run this optimization."
+                    f"Insufficient credits (${ws_usage['remaining_microusd'] / 1_000_000:.2f} remaining; "
+                    f"at least ${min_gpu_reserve / 1_000_000:.2f} needed to start on {request['gpu']}). Top up to continue."
                 )
-        request["_routing"] = route
-        submitted = store.submit(workspace_id, request, idempotency_key)
+            request["_routing"] = {
+                "kind": "dl",
+                "method": request["loop"],
+                "gpu": request["gpu"],
+                "proposer_model": proposer.id,
+                "proposer_fingerprint": proposer.fingerprint,
+                "reserved_per_call_microusd": min_gpu_reserve,
+            }
+            submitted = store.submit(workspace_id, request, idempotency_key)
+        else:
+            request = validate_request(body, extra_method_ids=self.server.adapters.keys())
+            if idempotency_key is not None:
+                previous = store.find_submission(workspace_id, idempotency_key, request)
+                if previous is not None:
+                    return 200, _with_links(previous, base)
+            route = choose(request, self.server.adapters, self.server.models, self.server.evidence)
+            needed = route["reserved_per_call_microusd"]
+            if needed > 0:
+                ws_usage = store.usage(workspace_id)
+                if ws_usage["remaining_microusd"] < needed:
+                    raise BudgetExceeded(
+                        f"Insufficient credits (${ws_usage['remaining_microusd'] / 1_000_000:.2f} remaining). "
+                        "Top up your balance to run this optimization."
+                    )
+            request["_routing"] = route
+            submitted = store.submit(workspace_id, request, idempotency_key)
+
         if wait:
             submitted = self._wait_for_job(workspace_id, submitted["id"])
             status = 200 if submitted.get("state") in ("succeeded", "failed", "cancelled") else 202
-            return status, _with_share_url(submitted, self._base())
-        return 202, _with_share_url(submitted, self._base())
+            return status, _with_links(submitted, base)
+        return 202, _with_links(submitted, base)
 
     def _run_draft_tests(self, workspace_id: str, payload: dict) -> dict:
         requested_model = payload.get("proposer_model") or payload.get("model")
@@ -445,6 +512,7 @@ class Handler(BaseHTTPRequestHandler):
                 "workspace_id": created["workspace_id"],
                 "api_key": created["api_key"],
                 "balance_usd": created["usage"]["remaining_microusd"] / 1_000_000,
+                "modal_enabled": self.server.modal_client.enabled,
                 "mode": self.server.mode,
                 "mcp_url": f"{base}/mcp",
                 "credit_packs": public_packs(),
@@ -460,11 +528,11 @@ class Handler(BaseHTTPRequestHandler):
         if name == "get_run":
             job_id = arguments.get("job_id")
             if not isinstance(job_id, str):
-                raise ValueError("Provide the job_id returned by optimize_prompt.")
+                raise ValueError("Provide the job_id returned by launch_dl_loop or optimize_prompt.")
             job = store.get(workspace_id, job_id)
             if job is None:
                 raise ValueError("Unknown job_id for this workspace.")
-            return {**_with_share_url(job, base), "workspace_usage": store.usage(workspace_id)}
+            return {**_with_links(job, base), "workspace_usage": store.usage(workspace_id)}
 
         if identity["role"] != "write":
             raise ValueError("A write API key is required for this tool.")
@@ -473,9 +541,10 @@ class Handler(BaseHTTPRequestHandler):
             clean = {k: v for k, v in arguments.items() if k != "api_key"}
             return self._run_draft_tests(workspace_id, clean)
 
-        if name == "optimize_prompt":
+        if name in ("launch_dl_loop", "optimize_prompt"):
             clean = {k: v for k, v in arguments.items() if k != "api_key"}
-            wait = bool(clean.pop("wait", True))
+            default_wait = False if name == "launch_dl_loop" else True
+            wait = bool(clean.pop("wait", default_wait))
             try:
                 _, result = self._submit_optimization(workspace_id, clean, wait=wait)
                 return {**result, "workspace_usage": store.usage(workspace_id)}
@@ -520,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not write and path == "/health/ready":
             ready = bool(self.server.models) and store.worker_ready()
-            self._json(200 if ready else 503, {"status": "ready" if ready else "unavailable"})
+            self._json(200 if ready else 503, {"status": "ready" if ready else "unavailable", "modal_enabled": self.server.modal_client.enabled})
             return
         if not write and path in ("/public/info", "/v1/public/catalog"):
             self._json(200, self._public_catalog_payload())
@@ -580,6 +649,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(201, {
                 **created,
                 "mode": self.server.mode,
+                "modal_enabled": self.server.modal_client.enabled,
                 "mcp_url": f"{self._base()}/mcp",
                 "credit_packs": public_packs(),
             })
@@ -590,8 +660,14 @@ class Handler(BaseHTTPRequestHandler):
             shared = store.get_shared(share_match[1])
             if shared is None:
                 self._error(404, "Shared run not found.")
-            else:
-                self._json(200, shared, noindex=True)
+                return
+            if share_match[2] == "/artifact":
+                self._serve_artifact(shared.get("result"))
+                return
+            res = shared.get("result")
+            if isinstance(res, dict) and (res.get("checkpoint_id") or res.get("winner_code")):
+                shared["download_url"] = f"{self._base()}/v1/share/{share_match[1]}/artifact"
+            self._json(200, shared, noindex=True)
             return
 
         if not path.startswith("/v1/"):
@@ -628,6 +704,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if not write and path == "/v1/billing":
             self._json(200, {
+                "workspace_id": workspace,
                 "usage": store.usage(workspace),
                 "packs": public_packs(),
                 "payments": store.payments(workspace),
@@ -671,10 +748,24 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         match = _JOB_PATH.fullmatch(path)
-        if match and bool(match[2]) == write:
-            job = store.cancel(workspace, match[1]) if write else store.get(workspace, match[1])
-            if job is not None:
-                self._json(200, _with_share_url(job, self._base()))
+        if match:
+            job_id, suffix = match[1], match[2]
+            if suffix == "/artifact" and not write:
+                job = store.get(workspace, job_id)
+                if job is None:
+                    self._error(404, "Job not found.")
+                    return
+                self._serve_artifact(job.get("result"))
                 return
+            if suffix == "/cancel" and write:
+                job = store.cancel(workspace, job_id)
+                if job is not None:
+                    self._json(200, _with_links(job, self._base()))
+                    return
+            if suffix is None and not write:
+                job = store.get(workspace, job_id)
+                if job is not None:
+                    self._json(200, _with_links(job, self._base()))
+                    return
 
         self._error(404, "Job or route not found.")

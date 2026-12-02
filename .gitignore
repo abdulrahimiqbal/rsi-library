@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-modal/
 build/
 dist/
 *.egg-info/

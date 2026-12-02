@@ -345,7 +345,7 @@ class GatewayHTTP(unittest.TestCase):
         init = mcp_call("initialize", {"protocolVersion": "2025-11-25"})
         self.assertEqual(init["serverInfo"]["name"], "rsi-library")
         tools = [t["name"] for t in mcp_call("tools/list")["tools"]]
-        self.assertEqual(tools, ["get_catalog", "create_free_key", "draft_tests", "optimize_prompt", "get_run", "buy_credits"])
+        self.assertEqual(tools, ["get_catalog", "create_free_key", "launch_dl_loop", "draft_tests", "optimize_prompt", "get_run", "buy_credits"])
 
         # 1. Create free key from chat
         created = json.loads(mcp_call("tools/call", {"name": "create_free_key", "arguments": {"name": "Chat user"}})["content"][0]["text"])
@@ -391,7 +391,7 @@ class GatewayHTTP(unittest.TestCase):
         # 6. Public guide & homepage render cleanly
         g_code, g_body, _ = self._raw("/llms.txt")
         self.assertEqual(g_code, 200)
-        self.assertIn("OpenRouter for RSI", g_body.decode())
+        self.assertIn("Autonomous Deep Learning via RSI", g_body.decode())
         h_code, h_body, _ = self._raw("/")
         self.assertEqual(h_code, 200)
         self.assertIn("RSI Library", h_body.decode())

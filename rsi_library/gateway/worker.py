@@ -1,4 +1,4 @@
-"""Claim durable jobs, run parallel metered provider calls, and settle usage."""
+"""Claim durable jobs, run parallel LLM or Modal GPU RSI loops, and settle usage."""
 
 from __future__ import annotations
 
@@ -8,22 +8,28 @@ import threading
 import time
 import uuid
 
+from .dl_loops import execute_dl_loop
 from .methods import verify_candidate
+from .modal_client import ModalClient, ModalError
 from .providers import Model, ProviderError
 from .routing import Adapter, call_capacity, training_request
 from .store import BudgetExceeded, Cancelled, LeaseLost, Store, StoreError
 
 
 log = logging.getLogger(__name__)
-_LEASE_SECONDS = 45
+_LEASE_SECONDS = 60
 _LIVE_CONCURRENCY = 6
 
 
 class Worker:
-    def __init__(self, store: Store, adapters: dict[str, Adapter], models: dict[str, Model]):
+    def __init__(
+        self, store: Store, adapters: dict[str, Adapter], models: dict[str, Model],
+        *, modal_client: ModalClient | None = None,
+    ):
         self.store = store
         self.adapters = adapters
         self.models = models
+        self.modal_client = modal_client if modal_client is not None else ModalClient.from_env()
         self.id = uuid.uuid4().hex
         self.stop = threading.Event()
 
@@ -40,18 +46,6 @@ class Worker:
         job_id, lease = job["id"], job["lease_token"]
         request = job["request"]
         route = request["_routing"]
-        target_model = self.models.get(route["model"])
-        proposer_id = route.get("proposer_model", route["model"])
-        proposer_model = self.models.get(proposer_id)
-        adapter = self.adapters.get(route["method"])
-        if (
-            target_model is None or proposer_model is None or adapter is None
-            or target_model.fingerprint != route["model_fingerprint"]
-            or (route.get("proposer_fingerprint") and proposer_model.fingerprint != route["proposer_fingerprint"])
-            or not target_model.available() or not proposer_model.available()
-        ):
-            self.store.finish(job_id, lease, error="The selected optimizer or model configuration changed. Submit a new job.")
-            return
 
         done = threading.Event()
 
@@ -73,6 +67,111 @@ class Worker:
             if self.stop.is_set():
                 raise StoreError("Worker shutdown interrupted the job. Review usage before submitting again.")
             self.store.check(job_id, lease)
+
+        def progress(event: dict) -> None:
+            self.store.record_progress(job_id, lease, event)
+
+        def fail(message: str) -> None:
+            try:
+                self.store.finish(job_id, lease, error=message)
+            except LeaseLost:
+                return
+
+        try:
+            if request.get("kind") == "dl":
+                result = self._run_dl(job_id, lease, request, route, deadline, check, progress)
+            else:
+                result = self._run_prompt(job_id, lease, request, route, deadline, check, progress)
+            if not isinstance(result, dict):
+                raise ValueError("The optimizer did not return a result object.")
+            check()
+            self.store.finish(job_id, lease, result={**result, "routing": route})
+            log.info("Job finished %s", job_id)
+        except LeaseLost:
+            log.warning("Lost lease for job %s", job_id)
+        except Cancelled:
+            fail("Job cancelled.")
+        except (BudgetExceeded, ProviderError, ModalError, StoreError, ValueError) as exc:
+            fail(str(exc))
+            log.info("Job stopped %s (%s)", job_id, type(exc).__name__)
+        except Exception as exc:
+            fail("The optimizer stopped unexpectedly. See the run usage before retrying.")
+            log.error("Job failed %s (%s)", job_id, type(exc).__name__)
+        finally:
+            done.set()
+            watch.join()
+
+    def _run_dl(
+        self, job_id: str, lease: str, request: dict, route: dict, deadline: float, check, progress,
+    ) -> dict:
+        if not self.modal_client.enabled:
+            raise ModalError("Modal GPU worker is not configured on this gateway.")
+        proposer_model = self.models.get(route["proposer_model"])
+        if proposer_model is None or not proposer_model.available():
+            raise ValueError("The selected proposer model is no longer available.")
+
+        def propose(messages: list[dict[str, str]]) -> str:
+            check()
+            proposer_model.check_input(messages)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise BudgetExceeded("The job reached its time limit.")
+            reservation = self.store.reserve(job_id, lease, proposer_model.reservation, "propose")
+            try:
+                reply = proposer_model.complete("propose", messages, min(proposer_model.timeout_seconds, remaining), dispatch_id=reservation)
+            except Exception:
+                self.store.settle(job_id, lease, reservation, None)
+                raise
+            self.store.settle(
+                job_id, lease, reservation, reply.cost_microusd, provider_cost_microusd=reply.provider_cost_microusd,
+            )
+            if reply.text is None:
+                raise ProviderError("The proposer model did not return text.")
+            check()
+            return reply.text
+
+        def gpu_eval(kind: str, payload: dict) -> dict:
+            check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 10:
+                raise BudgetExceeded("The job reached its time limit.")
+            trial_cap = min(240, max(30, int(remaining)))
+            gpu_res = self.modal_client.reservation_for_trial(request["gpu"], trial_cap)
+            reservation = self.store.reserve(job_id, lease, gpu_res, f"gpu_{kind}")
+            try:
+                result = self.modal_client.run(kind, payload, gpu=request["gpu"], timeout=min(360.0, remaining))
+            except Exception:
+                self.store.settle(job_id, lease, reservation, None)
+                raise
+            billed = min(gpu_res, int(result.get("gpu_billed_cost_microusd", 0)))
+            provider = int(result.get("gpu_provider_cost_microusd", 0))
+            self.store.settle(job_id, lease, reservation, billed, provider_cost_microusd=provider)
+            check()
+            return result
+
+        return execute_dl_loop(
+            request,
+            propose=propose,
+            gpu_eval=gpu_eval,
+            check=check,
+            progress=progress,
+            is_demo_proposer=proposer_model.demo,
+        )
+
+    def _run_prompt(
+        self, job_id: str, lease: str, request: dict, route: dict, deadline: float, check, progress,
+    ) -> dict:
+        target_model = self.models.get(route["model"])
+        proposer_id = route.get("proposer_model", route["model"])
+        proposer_model = self.models.get(proposer_id)
+        adapter = self.adapters.get(route["method"])
+        if (
+            target_model is None or proposer_model is None or adapter is None
+            or target_model.fingerprint != route["model_fingerprint"]
+            or (route.get("proposer_fingerprint") and proposer_model.fingerprint != route["proposer_fingerprint"])
+            or not target_model.available() or not proposer_model.available()
+        ):
+            raise ValueError("The selected optimizer or model configuration changed. Submit a new job.")
 
         def pick_model(stage: str) -> Model:
             if stage == "propose" or stage.endswith(("_judge", "_rubric")):
@@ -102,43 +201,14 @@ class Worker:
             check()
             return reply.text
 
-        def progress(event: dict) -> None:
-            self.store.record_progress(job_id, lease, event)
-
-        def fail(message: str) -> None:
-            try:
-                self.store.finish(job_id, lease, error=message)
-            except LeaseLost:
-                return
-
-        try:
-            capacity = call_capacity(request, target_model, proposer_model)
-            concurrency = 1 if target_model.demo else _LIVE_CONCURRENCY
-            if adapter.external:
-                result = self._execute_external(adapter, request, capacity, complete, check, progress, concurrency)
-            else:
-                result = adapter.execute(
-                    request, route["method"], complete, check,
-                    call_capacity=capacity, progress=progress, concurrency=concurrency,
-                )
-            if not isinstance(result, dict):
-                raise ValueError("The optimizer did not return a result object.")
-            check()
-            self.store.finish(job_id, lease, result={**result, "routing": route})
-            log.info("Job finished %s", job_id)
-        except LeaseLost:
-            log.warning("Lost lease for job %s", job_id)
-        except Cancelled:
-            fail("Job cancelled.")
-        except (BudgetExceeded, ProviderError, StoreError, ValueError) as exc:
-            fail(str(exc))
-            log.info("Job stopped %s (%s)", job_id, type(exc).__name__)
-        except Exception as exc:
-            fail("The optimizer stopped unexpectedly. See the run usage before retrying.")
-            log.error("Job failed %s (%s)", job_id, type(exc).__name__)
-        finally:
-            done.set()
-            watch.join()
+        capacity = call_capacity(request, target_model, proposer_model)
+        concurrency = 1 if target_model.demo else _LIVE_CONCURRENCY
+        if adapter.external:
+            return self._execute_external(adapter, request, capacity, complete, check, progress, concurrency)
+        return adapter.execute(
+            request, route["method"], complete, check,
+            call_capacity=capacity, progress=progress, concurrency=concurrency,
+        )
 
     @staticmethod
     def _execute_external(adapter, request, capacity, complete, check, progress, concurrency: int) -> dict:
