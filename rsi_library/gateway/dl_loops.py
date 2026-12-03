@@ -19,6 +19,7 @@ import math
 import re
 
 from ..stats import ALPHA, paired_comparison
+from .gallery import get_gallery_model
 from .methods import MethodError, _FENCE, _json_object
 from .modal_client import GPU_TIERS, get_gpu_tier
 
@@ -376,11 +377,14 @@ def validate_dl_request(payload: object) -> dict:
     """Validate and normalize a Deep-Learning GPU RSI request."""
     if not isinstance(payload, dict):
         raise MethodError("Request must be a JSON object.")
-    loop = payload.get("loop") or payload.get("method") or payload.get("optimizer")
+    tmpl = get_gallery_model(payload.get("template"))
+    tmpl_starter = (tmpl.get("starter") or {}) if tmpl else {}
+    loop = payload.get("loop") or payload.get("method") or payload.get("optimizer") or (tmpl["loop"] if tmpl else None)
     if loop not in DL_LOOP_IDS:
         raise MethodError(f"Unknown deep-learning loop. Choose one of: {', '.join(DL_LOOP_IDS)}.")
-    gpu = get_gpu_tier(payload.get("gpu") or "L4").id
-    max_trials = int(payload.get("max_trials", 3 if loop in ("autoresearch", "kernel-evolve") else 2))
+    gpu = get_gpu_tier(payload.get("gpu") or tmpl_starter.get("gpu") or "L4").id
+    default_trials = tmpl_starter.get("max_trials", 3 if loop in ("autoresearch", "kernel-evolve") else 2)
+    max_trials = int(payload.get("max_trials", default_trials))
     if not 1 <= max_trials <= 15:
         raise MethodError("max_trials must be between 1 and 15.")
     budget_usd = float(payload.get("budget_usd", 2.0))
@@ -391,7 +395,7 @@ def validate_dl_request(payload: object) -> dict:
         if isinstance(target_score, bool) or not isinstance(target_score, (int, float)) or not math.isfinite(target_score):
             raise MethodError("target_score must be a finite number.")
         target_score = float(target_score)
-    goal = str(payload.get("goal") or "").strip()[:2000]
+    goal = str(payload.get("goal") or tmpl_starter.get("goal") or "").strip()[:2000]
     proposer_model = payload.get("proposer_model") or payload.get("model")
 
     normalized: dict = {
@@ -411,31 +415,34 @@ def validate_dl_request(payload: object) -> dict:
         },
         "artifact": {"type": loop},
     }
+    if tmpl:
+        normalized["template"] = tmpl["id"]
     if proposer_model:
         normalized["proposer_model"] = str(proposer_model)
 
     if loop == "autoresearch":
-        code = str(payload.get("code") or STARTER_AUTORESEARCH_CODE)
+        code = str(payload.get("code") or tmpl_starter.get("code") or STARTER_AUTORESEARCH_CODE)
         if not code.strip() or len(code.encode()) > 40_000:
             raise MethodError("code must be 1 to 40,000 bytes.")
         normalized["code"] = code
-        normalized["time_budget_sec"] = max(8, min(120, int(payload.get("time_budget_sec", 20))))
+        normalized["time_budget_sec"] = max(8, min(120, int(payload.get("time_budget_sec", tmpl_starter.get("time_budget_sec", 20)))))
     elif loop == "kernel-evolve":
-        ref = str(payload.get("reference_code") or STARTER_KERNEL_REFERENCE)
-        cand = str(payload.get("candidate_code") or ref.replace("reference_op", "candidate_op"))
+        ref = str(payload.get("reference_code") or tmpl_starter.get("reference_code") or STARTER_KERNEL_REFERENCE)
+        cand = str(payload.get("candidate_code") or tmpl_starter.get("candidate_code") or ref.replace("reference_op", "candidate_op"))
         if "def reference_op" not in ref:
             raise MethodError("reference_code must define reference_op(x).")
         if "def candidate_op" not in cand:
             raise MethodError("candidate_code must define candidate_op(x).")
         normalized["reference_code"] = ref
         normalized["candidate_code"] = cand
-        normalized["shapes"] = payload.get("shapes") or [[256, 1024], [1024, 2048], [2048, 4096]]
-        normalized["dtype"] = str(payload.get("dtype") or "float16")
+        normalized["shapes"] = payload.get("shapes") or tmpl_starter.get("shapes") or [[256, 1024], [1024, 2048], [2048, 4096]]
+        normalized["dtype"] = str(payload.get("dtype") or tmpl_starter.get("dtype") or "float16")
         if normalized["dtype"] not in ("float16", "bfloat16", "float32"):
             raise MethodError("dtype must be float16, bfloat16, or float32.")
     else:
-        starter = STARTER_RLVR_TASK if loop == "rlvr-grpo" else STARTER_SELFPLAY_TASK
-        base_model = str(payload.get("base_model") or starter["base_model"])
+        default_starter = STARTER_RLVR_TASK if loop == "rlvr-grpo" else STARTER_SELFPLAY_TASK
+        starter = tmpl_starter if (tmpl and tmpl["loop"] == loop) else default_starter
+        base_model = str(payload.get("base_model") or starter.get("base_model") or default_starter["base_model"])
         if base_model not in BASE_LLM_MODELS:
             raise MethodError(f"base_model must be one of: {', '.join(BASE_LLM_MODELS)}.")
         task = payload.get("task") if isinstance(payload.get("task"), dict) else None
@@ -451,12 +458,12 @@ def validate_dl_request(payload: object) -> dict:
         normalized["scoring"] = dict(payload.get("scoring") if payload.get("scoring") is not None else starter["scoring"])
         normalized["task"] = {"train": train, "holdout": holdout}
         if loop == "rlvr-grpo":
-            normalized["steps"] = max(1, min(16, int(payload.get("steps", 6))))
-            normalized["group_size"] = max(2, min(6, int(payload.get("group_size", 4))))
-            normalized["lr"] = float(payload.get("lr", 5e-4))
+            normalized["steps"] = max(1, min(16, int(payload.get("steps", starter.get("steps", 6)))))
+            normalized["group_size"] = max(2, min(6, int(payload.get("group_size", starter.get("group_size", 4)))))
+            normalized["lr"] = float(payload.get("lr", starter.get("lr", 5e-4)))
         else:
-            normalized["epochs"] = max(1, min(12, int(payload.get("epochs", 6))))
-            normalized["lr"] = float(payload.get("lr", 4e-4))
+            normalized["epochs"] = max(1, min(12, int(payload.get("epochs", starter.get("epochs", 6)))))
+            normalized["lr"] = float(payload.get("lr", starter.get("lr", 4e-4)))
 
     return normalized
 
@@ -532,6 +539,8 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
     })
     report("propose", best_loss)
 
+    tmpl = get_gallery_model(request.get("template"))
+    ar_mutations = (tmpl.get("demo_mutations") if tmpl else None) or _DEMO_AUTORESEARCH_MUTATIONS
     target_reached = target is not None and best_loss <= target
     for trial_id in range(1, max_trials + 1):
         if target_reached:
@@ -540,8 +549,8 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
         report(f"propose_trial_{trial_id}", best_loss)
         try:
             if is_demo_proposer:
-                idx = min(trial_id - 1, len(_DEMO_AUTORESEARCH_MUTATIONS) - 1)
-                hypothesis, mutator = _DEMO_AUTORESEARCH_MUTATIONS[idx]
+                idx = min(trial_id - 1, len(ar_mutations) - 1)
+                hypothesis, mutator = ar_mutations[idx]
                 cand_code = mutator(best_code)
             else:
                 history_brief = [
@@ -663,7 +672,8 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
         "hypothesis": "Baseline unfused op", "gpu_seconds": base_res.get("gpu_seconds"), "diff": "",
     })
 
-    demo_kernels = [
+    tmpl = get_gallery_model(request.get("template"))
+    demo_kernels = (tmpl.get("demo_kernels") if tmpl else None) or [
         ("Fuse RMSNorm + SiLU into a single-pass @triton.jit GPU kernel", _DEMO_TRITON_KERNEL_V1),
         ("Tune Triton kernel with fast exp sigmoid & higher warp occupancy (num_warps=8)", _DEMO_TRITON_KERNEL_V2),
     ]
@@ -876,7 +886,9 @@ def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_propo
     best_result: dict | None = None
     best_score = -1.0
 
-    demo_extra_pairs = [
+    tmpl = get_gallery_model(request.get("template"))
+    tmpl_extra = (tmpl.get("starter") or {}).get("extra_pairs") if tmpl else None
+    demo_extra_pairs = tmpl_extra or [
         {"input": "The billing settings screen refuses my login password and locked me out!", "target": "T1-IAM"},
         {"input": "Cannot sign in to view my invoice after paying our bill!", "target": "T1-IAM"},
         {"input": "How do I invite a new teammate to our admin dashboard?", "target": "T2-IAM"},

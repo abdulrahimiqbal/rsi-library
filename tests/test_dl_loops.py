@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 from rsi_library.gateway.api import Gateway
 from rsi_library.gateway.billing import StripeBilling
 from rsi_library.gateway.dl_loops import DL_LOOP_IDS, STARTER_AUTORESEARCH_CODE, validate_dl_request
+from rsi_library.gateway.gallery import GALLERY_MODELS, gallery_catalog
 from rsi_library.gateway.methods import MethodError
 from rsi_library.gateway.modal_client import GPU_TIERS, ModalClient, public_gpu_tiers
 from rsi_library.gateway.providers import load_models
@@ -189,6 +190,15 @@ class DeepLearningUnitTest(unittest.TestCase):
             self.assertEqual(req["kind"], "dl")
             self.assertEqual(req["loop"], loop)
             self.assertEqual(req["gpu"], "L4")
+
+        # All 18 curated gallery models validate cleanly
+        self.assertEqual(len(GALLERY_MODELS), 18)
+        self.assertEqual(len(gallery_catalog()), 18)
+        for item in GALLERY_MODELS:
+            if item["loop"] in DL_LOOP_IDS:
+                req = validate_dl_request({"template": item["id"], "gpu": "L4"})
+                self.assertEqual(req["template"], item["id"])
+                self.assertEqual(req["loop"], item["loop"])
 
         with self.assertRaises(MethodError):
             validate_dl_request({"loop": "unknown"})

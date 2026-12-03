@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import mcp, meta_rsi
 from .billing import BillingError, StripeBilling, get_pack, parse_completed_checkout, public_packs
 from .dl_loops import BASE_LLM_MODELS, DL_LOOP_IDS, dl_catalog, validate_dl_request
+from .gallery import gallery_catalog, get_gallery_model
 from .methods import draft_tests, evidence_policy, objectives as method_objectives, validate_request
 from .modal_client import ModalClient, ModalError, public_gpu_tiers
 from .providers import Model, ProviderError
@@ -104,7 +105,7 @@ def _summary(job: dict, base: str) -> dict:
     request, result = job["request"], job["result"]
     request_summary = {
         field: request[field]
-        for field in ("kind", "method", "loop", "gpu", "model", "proposer_model", "base_model", "objective", "budget", "data_policy", "_routing")
+        for field in ("kind", "method", "loop", "template", "gpu", "model", "proposer_model", "base_model", "objective", "budget", "data_policy", "_routing")
         if field in request
     }
     request_summary["artifact"] = {"type": (request.get("artifact") or {}).get("type", request.get("loop") or "prompt")}
@@ -355,6 +356,7 @@ class Handler(BaseHTTPRequestHandler):
                 "auto_evolve_every": meta_rsi.AUTO_EVOLVE_EVERY,
                 "evolution_url": f"{base}/public/evolution",
             },
+            "gallery": gallery_catalog(),
             "dl_loops": dl_catalog(),
             "gpu_tiers": public_gpu_tiers(self.server.modal_client.billing_multiplier),
             "base_llm_models": list(BASE_LLM_MODELS),
@@ -403,7 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             wait = bool(body.pop("wait"))
         store = self.server.store
         base = self._base()
-        chosen_loop = body.get("loop") or body.get("method") or body.get("optimizer")
+        tmpl = get_gallery_model(body.get("template"))
+        chosen_loop = body.get("loop") or body.get("method") or body.get("optimizer") or (tmpl["loop"] if tmpl else None)
         is_dl = body.get("kind") == "dl" or chosen_loop in DL_LOOP_IDS
 
         if is_dl:

@@ -78,7 +78,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "api_key": {"type": "string"},
-                "loop": {"type": "string", "enum": list(DL_LOOP_IDS)},
+                "template": {"type": "string", "description": "Optional 1-click gallery model ID from get_catalog().gallery (e.g. 'fraud-classifier', 'swiglu-kernel', 'sphere-packing-math')."},
+                "loop": {"type": "string", "enum": list(DL_LOOP_IDS), "description": "Deep-learning loop (auto-inferred if template is provided)."},
                 "gpu": {"type": "string", "enum": list(GPU_TIERS), "description": "NVIDIA GPU tier (default L4)."},
                 "goal": {"type": "string", "description": "Plain-English optimization objective."},
                 "max_trials": {"type": "integer", "minimum": 1, "maximum": 15, "description": "RSI iterations to run (default 2-3)."},
@@ -99,7 +100,6 @@ TOOLS = [
                 "epochs": {"type": "integer", "minimum": 1, "maximum": 8, "description": "For selfplay-sft: SFT epochs per round."},
                 "wait": {"type": "boolean", "description": "Wait up to 25s before returning (default false for GPU jobs so you get the live link immediately)."},
             },
-            "required": ["loop"],
         },
     },
     {

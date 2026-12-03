@@ -709,6 +709,7 @@ class Store:
             "share_id": view["share_id"],
             "kind": req.get("kind") or "prompt",
             "loop": req.get("loop") or req.get("method"),
+            "template": req.get("template"),
             "gpu": req.get("gpu"),
             "base_model": req.get("base_model"),
             "goal": req.get("goal"),
