@@ -38,6 +38,7 @@ _STATIC: dict[str, tuple[bytes, str]] = {}
 _HOST = re.compile(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?")
 _GUIDE_PATHS = {"/llms.txt", "/agents.md", "/AGENTS.md"}
 _JOB_PATH = re.compile(r"/v1/(?:jobs|runs)/(job_[a-f0-9]{32})(/cancel|/artifact)?")
+_MODEL_PREDICT_PATH = re.compile(r"/v1/models/(job_[a-f0-9]{32})/predict")
 _SHARE_API_PATH = re.compile(r"/v1/share/(shr_[a-f0-9]{32})(/artifact)?")
 _SHARE_PAGE_PATH = re.compile(r"/runs/(shr_[a-f0-9]{32})")
 _IDEMPOTENCY = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -90,6 +91,12 @@ def _with_links(job: dict, base: str) -> dict:
         out["download_url"] = f"{base}/v1/jobs/{job['id']}/artifact"
         if share_id:
             out["share_download_url"] = f"{base}/v1/share/{share_id}/artifact"
+    if (
+        job.get("state") == "succeeded"
+        and isinstance(res, dict)
+        and (res.get("checkpoint_id") or (isinstance(res.get("winner"), dict) and res["winner"].get("text")) or res.get("has_predict"))
+    ):
+        out["predict_url"] = f"{base}/v1/models/{job['id']}/predict"
     return out
 
 
@@ -110,9 +117,12 @@ def _summary(job: dict, base: str) -> dict:
         )
         if field in result
     }
-    if result_summary is not None and isinstance(result.get("evidence"), dict):
-        result_summary["verdict"] = result["evidence"].get("verdict")
-        result_summary["p_value"] = result["evidence"].get("p_value")
+    if result_summary is not None:
+        if isinstance(result.get("winner"), dict) and result["winner"].get("text"):
+            result_summary["has_predict"] = True
+        if isinstance(result.get("evidence"), dict):
+            result_summary["verdict"] = result["evidence"].get("verdict")
+            result_summary["p_value"] = result["evidence"].get("p_value")
     return _with_links({**job, "request": request_summary, "result": result_summary}, base)
 
 
@@ -466,6 +476,100 @@ class Handler(BaseHTTPRequestHandler):
         drafted = draft_tests(payload, complete)
         return {**drafted, "model": model.id, "usage": store.usage(workspace_id)}
 
+    def _run_predict_model(self, workspace_id: str, job_id: str, payload: dict) -> dict:
+        store = self.server.store
+        job = store.get(workspace_id, job_id)
+        if job is None:
+            raise ValueError("Model run not found in this workspace.")
+        if job.get("state") != "succeeded" or not isinstance(job.get("result"), dict):
+            raise ValueError("This model is not finished yet. Wait until the run succeeds.")
+        user_input = str(payload.get("input") or "").strip()
+        if not user_input or len(user_input) > 4000:
+            raise ValueError("Provide an input string between 1 and 4,000 characters.")
+        compare_baseline = bool(payload.get("compare_baseline", True))
+        req = job["request"]
+        res = job["result"]
+
+        # Case 1: Trained LoRA adapter hosted on Modal GPU
+        ckpt = res.get("checkpoint_id")
+        if ckpt:
+            if not self.server.modal_client.enabled:
+                raise ModalError("Modal GPU worker is not configured on this server.")
+            gpu = str(payload.get("gpu") or req.get("gpu") or "L4").upper()
+            base_model = str(res.get("base_model") or req.get("base_model") or "Qwen/Qwen2.5-0.5B-Instruct")
+            system_prompt = str(req.get("system_prompt") or "Follow the user's instructions accurately.")
+            reserve = self.server.modal_client.reservation_for_trial(gpu, 20)
+            charge_id = store.reserve_direct(workspace_id, reserve, "predict_lora")
+            try:
+                out = self.server.modal_client.run(
+                    "predict-lora",
+                    {
+                        "base_model": base_model,
+                        "checkpoint_id": ckpt,
+                        "system_prompt": system_prompt,
+                        "input": user_input,
+                        "compare_baseline": compare_baseline,
+                        "max_new_tokens": max(8, min(256, int(payload.get("max_new_tokens", 96)))),
+                    },
+                    gpu=gpu,
+                    timeout=120.0,
+                )
+            except Exception:
+                store.settle_direct(charge_id, None)
+                raise
+            billed = min(reserve, int(out.get("gpu_billed_cost_microusd", 0)))
+            provider = int(out.get("gpu_provider_cost_microusd", 0))
+            store.settle_direct(charge_id, billed, provider_cost_microusd=provider)
+            if not out.get("ok"):
+                raise ModalError(str(out.get("error") or "Hosted LoRA prediction failed."))
+            return {
+                "job_id": job_id,
+                "kind": "lora",
+                "base_model": base_model,
+                "checkpoint_id": ckpt,
+                "input": user_input,
+                "baseline_output": out.get("baseline_output"),
+                "trained_output": out.get("trained_output"),
+                "gpu_name": out.get("gpu_name"),
+                "gpu_seconds": out.get("gpu_seconds"),
+                "billed_microusd": billed,
+                "usage": store.usage(workspace_id),
+            }
+
+        # Case 2: Upgraded Prompt winner
+        winner = res.get("winner") if isinstance(res.get("winner"), dict) else None
+        winner_text = winner.get("text") if winner else None
+        if not isinstance(winner_text, str) or not winner_text.strip():
+            raise ValueError("This run outputs downloadable code rather than a text/LoRA model endpoint.")
+        route = req.get("_routing") or {}
+        model = self.server.models.get(route.get("model") or "") or pick_proposer_model(self.server.models)
+        orig_text = str((req.get("artifact") or {}).get("text") or winner_text)
+
+        def call_prompt(sys_text: str, stage: str) -> tuple[str, int]:
+            msgs = [{"role": "system", "content": sys_text}, {"role": "user", "content": user_input}]
+            model.check_input(msgs)
+            cid = store.reserve_direct(workspace_id, model.reservation, stage)
+            try:
+                reply = model.complete(stage, msgs, model.timeout_seconds, dispatch_id=cid)
+            except Exception:
+                store.settle_direct(cid, None)
+                raise
+            store.settle_direct(cid, reply.cost_microusd, provider_cost_microusd=reply.provider_cost_microusd)
+            return (reply.text or "").strip(), reply.cost_microusd
+
+        trained_out, billed_a = call_prompt(winner_text, "predict_prompt")
+        base_out, billed_b = call_prompt(orig_text, "predict_prompt_base") if compare_baseline else (None, 0)
+        return {
+            "job_id": job_id,
+            "kind": "prompt",
+            "model": model.id,
+            "input": user_input,
+            "baseline_output": base_out,
+            "trained_output": trained_out,
+            "billed_microusd": billed_a + billed_b,
+            "usage": store.usage(workspace_id),
+        }
+
     def _create_checkout(self, workspace_id: str, pack_id: object) -> dict:
         pack = get_pack(pack_id)
         base = self._base()
@@ -569,6 +673,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if name == "buy_credits":
             return self._create_checkout(workspace_id, arguments.get("pack"))
+
+        if name == "predict_model":
+            job_id = arguments.get("job_id")
+            if not isinstance(job_id, str):
+                raise ValueError("Provide the job_id of a completed LoRA or prompt run.")
+            return self._run_predict_model(workspace_id, job_id, arguments)
 
         raise ValueError(f"Unknown tool: {name}")
 
@@ -754,6 +864,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if write and path == "/v1/draft-tests":
             self._json(200, self._run_draft_tests(workspace, self._body()))
+            return
+
+        pred_match = _MODEL_PREDICT_PATH.fullmatch(path)
+        if write and pred_match:
+            self._json(200, self._run_predict_model(workspace, pred_match[1], self._body()))
             return
 
         if not write and path == "/v1/jobs":

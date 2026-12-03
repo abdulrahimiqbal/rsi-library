@@ -82,56 +82,42 @@
     },
   };
 
-  const LOOP_META = {
-    autoresearch: {
-      title: "Autoresearch (PyTorch on Modal GPU)",
-      step1: "Starting PyTorch train.py",
-      desc: "Runs your baseline PyTorch script on an ephemeral Modal GPU, proposes architecture/optimizer/LR mutations, trains under the exact time budget, and keeps only verified held-out val_loss drops.",
-      goalPlaceholder: "e.g. Minimize held-out val_loss using AdamW, cosine LR schedule & wider transformer",
-      targetPlaceholder: "e.g. 0.10",
-      how1: ["Run baseline on Modal GPU", "Spins up an isolated NVIDIA GPU ($0 idle) and records starting val_loss."],
-      how2: ["Mutate & train train.py", "Proposes code edits from GPU telemetry and trains every trial under the budget."],
-      how3: ["Download winning train.py", "Export the verified PyTorch script, unified diff & shareable proof link."],
+  const GOAL_META = {
+    specialist: {
+      cta: "Train My AI Free (Cloud GPU) →",
+      sub: "Uses your free $1.00 trial credit · Auto-selects NVIDIA L4 · ~35 seconds",
+      emptyTitle: "Watch your specialist AI go from 0% → 100%",
+      emptyDesc: "Click Start on the left. We spin up a dedicated cloud GPU, test the untrained baseline, run self-improvement rounds, and unlock a live test box so you can try your trained AI right here.",
+      how1: ["Measure baseline before training", "Tests how the base AI scores on unseen examples before changing anything."],
+      how2: ["Train, analyze mistakes & repeat", "Updates real neural weights on GPU, targets remaining errors, and keeps only verified wins."],
+      how3: ["Test live & use anywhere via API", "Type any brand-new message right here to compare Before vs After, or copy a 1-line hosted API."],
     },
-    "kernel-evolve": {
-      title: "Kernel Evolve (Triton GPU Speedup)",
-      step1: "Reference op & starting candidate",
-      desc: "Benchmarks your reference PyTorch op on real CUDA hardware, synthesizes fused Triton GPU kernels, verifies exact torch.allclose across tensor shapes, and measures CUDA-event speedup.",
-      goalPlaceholder: "e.g. Fuse RMSNorm + SiLU into a single-pass Triton kernel >10x faster",
-      targetPlaceholder: "e.g. 10",
-      how1: ["Benchmark reference on CUDA", "Measures exact CUDA-event latency across all test tensor shapes."],
-      how2: ["Synthesize & verify Triton kernels", "Every mutation must pass torch.allclose before speedup is credited."],
-      how3: ["Download fused kernel.py", "Export drop-in Triton kernel with verified speedup & max numerical diff."],
+    speedup: {
+      cta: "Speed Up Code Free (Cloud GPU) →",
+      sub: "Uses your free $1.00 trial credit · Real CUDA benchmarking · ~15 seconds",
+      emptyTitle: "Watch slow PyTorch code get up to 20x+ faster",
+      emptyDesc: "Click Start to benchmark the baseline function on an NVIDIA GPU, then watch AI synthesize fused Triton GPU kernels verified for exact numerical accuracy.",
+      how1: ["Benchmark original speed on GPU", "Measures real CUDA latency across multiple tensor shapes."],
+      how2: ["Rewrite into fused GPU kernels", "Every rewrite must pass strict numerical accuracy checks before speedup counts."],
+      how3: ["Download verified kernel.py", "Export the drop-in GPU kernel, code diff, and shareable proof link."],
     },
-    "rlvr-grpo": {
-      title: "RLVR / GRPO Fine-Tuning (LoRA Weights)",
-      step1: "Base Qwen model & deterministic verifier",
-      desc: "Runs real Group-Relative Policy Optimization (GRPO) on Modal GPU using verifier rewards on training cases only, evaluates blindly on unseen holdout, and outputs downloadable LoRA weights.",
-      goalPlaceholder: "e.g. Internalize our proprietary JSON routing schema into Qwen2.5-0.5B LoRA weights",
-      targetPlaceholder: "e.g. 0.90",
-      how1: ["Eval base weights on holdout", "Measures zero-shot accuracy of base Qwen with LoRA disabled."],
-      how2: ["Update LoRA weights via GRPO", "Samples grouped rollouts, scores with deterministic verifier, updates weights."],
-      how3: ["Download LoRA .zip checkpoint", "Export PEFT adapter ready for vLLM, HuggingFace, or local inference."],
-    },
-    "selfplay-sft": {
-      title: "Self-Play LoRA Distillation",
-      step1: "Student model & distillation dataset",
-      desc: "Trains a student LoRA on Modal GPU, inspects its remaining errors, synthesizes failure-targeted training pairs for the next round, and verifies accuracy jump on unseen holdout.",
-      goalPlaceholder: "e.g. Distill internal incident routing codes into a fast 0.5B specialist LoRA",
-      targetPlaceholder: "e.g. 0.95",
-      how1: ["Train seed LoRA on GPU", "Fine-tunes Qwen LoRA on initial training split and audits failure modes."],
-      how2: ["Synthesize failure-targeted pairs", "Generates hard disambiguation examples and runs the next SFT round on GPU."],
-      how3: ["Download specialist LoRA .zip", "Export verified PEFT adapter weights with unseen holdout proof."],
+    model: {
+      cta: "Auto-Improve Model Free (Cloud GPU) →",
+      sub: "Uses your free $1.00 trial credit · Real PyTorch training · ~30 seconds",
+      emptyTitle: "Watch an AI researcher cut model error by 95%+",
+      emptyDesc: "Click Start to train the starting neural network on an NVIDIA GPU, then watch RSI Library autonomously evolve its optimizer, architecture, and schedule until held-out error drops.",
+      how1: ["Train baseline model on GPU", "Records starting held-out validation error within a fixed time budget."],
+      how2: ["Autonomous ML research loop", "Proposes optimizer & architecture upgrades and keeps only verified error drops."],
+      how3: ["Download winning train.py", "Export the improved PyTorch training script, diff, and proof page."],
     },
     prompt: {
-      title: "Prompt / Skill Loop (No GPU)",
-      step1: "Your prompt or skill instructions",
-      desc: "Fast no-GPU prompt optimization: proposes targeted revisions from training mistakes and verifies statistically on unseen holdout cases.",
-      goalPlaceholder: "e.g. Stop misrouting login issues that mention billing words",
-      targetPlaceholder: "Target (opt)",
-      how1: ["Measure baseline prompt", "Scores your starting prompt on real holdout cases."],
-      how2: ["Evolve revisions via LLM", "Searches better phrasings using only training failures."],
-      how3: ["Copy verified winner", "Only recommends the new prompt when holdout proves a real gain."],
+      cta: "Upgrade My Prompt Free →",
+      sub: "Instant · No GPU needed · Verified on unseen test cases",
+      emptyTitle: "Turn a flaky prompt into a verified winner",
+      emptyDesc: "Click Start to measure your prompt on unseen cases, rewrite instructions from failures, and prove the new version actually wins — then test it live right here.",
+      how1: ["Score your current prompt", "Measures exact baseline accuracy on unseen test cases."],
+      how2: ["Rewrite from real mistakes", "Generates targeted revisions without peeking at the unseen test split."],
+      how3: ["Test live & copy winner", "Try new messages side-by-side and copy the proven prompt or hosted API."],
     },
   };
 
@@ -139,15 +125,23 @@
     apiKey: localStorage.getItem(KEY_STORAGE) || "",
     publicInfo: null,
     catalog: null,
-    activeLoop: "autoresearch",
-    activeCurlLoop: "autoresearch",
+    activeGoal: "specialist",      // specialist | speedup | model | prompt
+    specialistMode: "selfplay-sft", // selfplay-sft (Simple Labels) | rlvr-grpo (Structured JSON)
+    activeCurlLoop: "selfplay-sft",
     activeJob: null,
-    selectedTrialIdx: null,
     pollTimer: null,
     autoDraftOnRun: false,
     promptPreset: "router",
     promptScoring: {},
+    customExamplesDirty: false,
   };
+
+  function activeBackendLoop() {
+    if (state.activeGoal === "specialist") return state.specialistMode;
+    if (state.activeGoal === "speedup") return "kernel-evolve";
+    if (state.activeGoal === "model") return "autoresearch";
+    return "prompt";
+  }
 
   function usd(microusd) {
     const val = Number(microusd || 0) / 1_000_000;
@@ -164,12 +158,12 @@
     return num.toFixed(3);
   }
 
-  function formatDelta(base, cand, metricName, direction) {
+  function formatDelta(base, cand, metricName) {
     if (typeof base !== "number" || typeof cand !== "number") return "";
     if (metricName === "val_loss") {
       if (base > 0) {
         const pctDrop = ((base - cand) / base) * 100;
-        return pctDrop >= 0 ? `-${pctDrop.toFixed(1)}% loss` : `+${Math.abs(pctDrop).toFixed(1)}% loss`;
+        return pctDrop >= 0 ? `-${pctDrop.toFixed(1)}% error` : `+${Math.abs(pctDrop).toFixed(1)}% error`;
       }
       return `${(cand - base).toFixed(4)}`;
     }
@@ -180,13 +174,13 @@
 
   function loopLabel(id) {
     const map = {
-      autoresearch: "Autoresearch",
-      "kernel-evolve": "Kernel Evolve",
-      "rlvr-grpo": "RLVR / GRPO",
-      "selfplay-sft": "Self-Play SFT",
-      prompt: "Prompt",
+      autoresearch: "Auto-Improved Model",
+      "kernel-evolve": "20x Faster GPU Code",
+      "rlvr-grpo": "Specialist AI (JSON)",
+      "selfplay-sft": "Specialist AI",
+      prompt: "Upgraded Prompt",
     };
-    return map[id] || id || "Run";
+    return map[id] || id || "Experiment";
   }
 
   function showBanner(text, kind = "ok") {
@@ -237,10 +231,10 @@
     if (hasKey) {
       $("active-key-preview").textContent = `${state.apiKey.slice(0, 10)}...${state.apiKey.slice(-4)}`;
       $("key-banner-title").textContent = "Your API key is connected";
-      $("key-banner-sub").textContent = "Pre-filled into your MCP config, chat prompts, and curl snippets below.";
+      $("key-banner-sub").textContent = "Pre-filled into your chat setup, hosted model endpoints, and API snippets.";
     } else {
       $("key-banner-title").textContent = "Get your free API key";
-      $("key-banner-sub").textContent = "Instant $1.00 trial credit for live Modal GPU runs — no credit card required.";
+      $("key-banner-sub").textContent = "Includes $1.00 free cloud GPU credit — no credit card required.";
     }
     renderSnippets();
   }
@@ -258,7 +252,7 @@
     setApiKey(created.api_key);
     updateUsageUI(created.usage);
     await refreshSession();
-    showBanner(`Free workspace ready with ${usd(created.usage.remaining_microusd)} credit. Copy your API key anytime on the "Chat & API" tab.`, "ok");
+    showBanner(`Free workspace created with ${usd(created.usage.remaining_microusd)} cloud GPU credit!`, "ok");
     return state.apiKey;
   }
 
@@ -268,8 +262,66 @@
     return found ? found.starter : null;
   }
 
+  // -------------------------------------------------------------------------
+  // Visual Input -> Answer Examples Table (Zero JSON for Beginners!)
+  // -------------------------------------------------------------------------
+
+  function addExampleRow(inputVal = "", expectedVal = "") {
+    const table = $("examples-table");
+    const row = document.createElement("div");
+    row.className = "example-row";
+
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "ex-in";
+    inp.placeholder = "Example user message...";
+    inp.value = inputVal;
+
+    const out = document.createElement("input");
+    out.type = "text";
+    out.className = "ex-out";
+    out.placeholder = state.specialistMode === "rlvr-grpo" ? '{"queue":"FIN-P0","sla_min":15}' : "Expected label...";
+    out.value = expectedVal;
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "row-del";
+    del.title = "Remove row";
+    del.textContent = "×";
+    del.addEventListener("click", () => {
+      if (table.querySelectorAll(".example-row").length > 2) {
+        row.remove();
+        state.customExamplesDirty = true;
+      }
+    });
+
+    inp.addEventListener("input", () => { state.customExamplesDirty = true; });
+    out.addEventListener("input", () => { state.customExamplesDirty = true; });
+
+    row.append(inp, out, del);
+    table.appendChild(row);
+  }
+
+  function populateExamplesTable(rows) {
+    const table = $("examples-table");
+    table.innerHTML = "";
+    for (const r of rows || []) {
+      addExampleRow(r.input || "", r.expected || "");
+    }
+    state.customExamplesDirty = false;
+  }
+
+  function readExamplesTable() {
+    const rows = [];
+    document.querySelectorAll("#examples-table .example-row").forEach((row) => {
+      const inp = row.querySelector(".ex-in").value.trim();
+      const out = row.querySelector(".ex-out").value.trim();
+      if (inp && out) rows.push({ input: inp, expected: out });
+    });
+    return rows;
+  }
+
   function populateCatalog(info) {
-    // GPU tiers select + pricing table
     const gpuSel = $("gpu-tier-select");
     const prevGpu = gpuSel.value;
     gpuSel.innerHTML = "";
@@ -290,7 +342,7 @@
       tdVram.textContent = `${g.vram_gb} GB`;
       const tdBest = document.createElement("td");
       tdBest.className = "muted";
-      tdBest.textContent = g.best_for || g.recommended_for || "";
+      tdBest.textContent = g.best_for || "";
       const tdPrice = document.createElement("td");
       tdPrice.className = "mono";
       tdPrice.textContent = `$${perMin.toFixed(3)}/min`;
@@ -300,7 +352,6 @@
     if (prevGpu && [...gpuSel.options].some((o) => o.value === prevGpu)) gpuSel.value = prevGpu;
     else if ([...gpuSel.options].some((o) => o.value === "L4")) gpuSel.value = "L4";
 
-    // Base LoRA models select
     const ftSel = $("ft-base-model");
     const prevFt = ftSel.value;
     ftSel.innerHTML = "";
@@ -319,20 +370,19 @@
       left.textContent = m;
       const right = document.createElement("span");
       right.className = "pill gpu";
-      right.textContent = "LoRA GPU";
+      right.textContent = "Trainable Open AI";
       row.append(left, right);
       modelsList.appendChild(row);
     }
     if (prevFt && [...ftSel.options].some((o) => o.value === prevFt)) ftSel.value = prevFt;
 
-    // LLM models (Target & Proposer)
     const targetSel = $("target-model-select");
     const propSel = $("proposer-model-select");
     targetSel.innerHTML = "";
     propSel.innerHTML = "";
     const autoProp = document.createElement("option");
     autoProp.value = "";
-    autoProp.textContent = "Auto (best configured proposer)";
+    autoProp.textContent = "Auto (recommended)";
     propSel.appendChild(autoProp);
 
     for (const m of info.models || []) {
@@ -353,12 +403,11 @@
       left.textContent = m.name;
       const right = document.createElement("span");
       right.className = "pill";
-      right.textContent = "Proposer / LLM";
+      right.textContent = "LLM";
       row.append(left, right);
       modelsList.appendChild(row);
     }
 
-    // Prompt optimizers & objectives
     const optSel = $("optimizer-select");
     optSel.innerHTML = "";
     for (const o of info.optimizers || []) {
@@ -376,74 +425,51 @@
       objSel.appendChild(el);
     }
 
-    // Topbar badges
     const gpuBadge = $("gpu-badge");
     gpuBadge.hidden = false;
-    if (info.modal_enabled) {
-      gpuBadge.textContent = "Modal GPUs Live";
-      gpuBadge.className = "pill gpu";
-    } else {
-      gpuBadge.textContent = "GPUs Offline";
-      gpuBadge.className = "pill err";
-    }
-    const modeBadge = $("mode-badge");
-    modeBadge.hidden = false;
-    modeBadge.textContent = info.mode === "demo" ? "Built-in Proposer" : "Live LLM Proposer";
-    modeBadge.className = `pill ${info.mode === "demo" ? "demo" : "live"}`;
+    gpuBadge.textContent = info.modal_enabled ? "Cloud GPUs Ready" : "GPUs Offline";
+    gpuBadge.className = `pill ${info.modal_enabled ? "gpu" : "err"}`;
 
     if (info.evolution) {
       const evo = info.evolution;
       const evoBadge = $("evo-badge");
       evoBadge.hidden = false;
-      const benchPct = evo.active_benchmark_score > 0 ? ` · ${Math.round(evo.active_benchmark_score * 100)}% Meta-Bench` : ` · ${evo.strategies_count || 0} Playbooks`;
+      const benchPct = evo.active_benchmark_score > 0
+        ? ` · ${Math.round(evo.active_benchmark_score * 100)}% Meta-Bench`
+        : ` · ${evo.strategies_count || 0} Playbooks`;
       evoBadge.textContent = `Engine Gen v${evo.active_generation || 1}${benchPct}`;
     }
 
     updateCostEstimate();
   }
 
-  function loadLoopStarter(loopId, { force = false } = {}) {
-    if (loopId === "prompt") {
-      loadPromptPreset(state.promptPreset || "router");
-      return;
-    }
-    const starter = getDlStarter(loopId);
+  function loadSpecialistStarter(mode) {
+    state.specialistMode = mode;
+    document.querySelectorAll(".switch-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.spMode === mode);
+    });
+    const starter = getDlStarter(mode);
     if (!starter) return;
-    if (loopId === "autoresearch") {
-      if (force || !$("ar-code").value.trim()) $("ar-code").value = starter.code || "";
-      $("ar-budget-sec").value = String(starter.time_budget_sec || 15);
-      $("dl-trials").value = String(starter.max_trials || 3);
-      if (force || !$("goal-input").value.trim()) {
-        $("goal-input").value = "Lower held-out val_loss with better optimizer, architecture, and LR schedule.";
-      }
-    } else if (loopId === "kernel-evolve") {
-      if (force || !$("ke-ref").value.trim()) $("ke-ref").value = starter.reference_code || "";
-      if (force || !$("ke-cand").value.trim()) $("ke-cand").value = starter.candidate_code || "";
-      $("ke-shapes").value = JSON.stringify(starter.shapes || [[256, 1024], [1024, 2048], [2048, 4096]]);
-      $("ke-dtype").value = starter.dtype || "float16";
-      $("dl-trials").value = String(starter.max_trials || 3);
-      if (force || !$("goal-input").value.trim()) {
-        $("goal-input").value = "Fuse RMSNorm + SiLU into a fast Triton GPU kernel passing torch.allclose.";
-      }
-    } else if (loopId === "rlvr-grpo" || loopId === "selfplay-sft") {
-      if (starter.base_model) $("ft-base-model").value = starter.base_model;
-      $("ft-objective").value = starter.objective || "normalized";
-      $("ft-system-prompt").value = starter.system_prompt || "";
-      $("ft-scoring-json").value = JSON.stringify(starter.scoring || {});
-      $("train-input").value = JSON.stringify(starter.train || [], null, 2);
-      $("holdout-input").value = JSON.stringify(starter.holdout || [], null, 2);
-      $("dl-trials").value = String(starter.max_trials || 2);
-      if (loopId === "rlvr-grpo") {
-        $("ft-steps").value = String(starter.steps || 6);
-        $("ft-group").value = String(starter.group_size || 4);
-        $("ft-lr").value = "0.0005";
-        $("goal-input").value = "RL-finetune Qwen LoRA weights to master our internal JSON incident queue schema.";
-      } else {
-        $("ft-epochs").value = String(starter.epochs || 6);
-        $("ft-lr").value = "0.0004";
-        $("goal-input").value = "Iteratively distill internal ticket routing codes into Qwen LoRA weights.";
-      }
-      updateDatasetSummary();
+
+    $("sp-instruction").value = starter.system_prompt || "";
+    populateExamplesTable(starter.train || []);
+    $("holdout-input").value = JSON.stringify(starter.holdout || [], null, 2);
+    if (starter.base_model) $("ft-base-model").value = starter.base_model;
+    $("ft-objective").value = starter.objective || (mode === "rlvr-grpo" ? "json" : "normalized");
+    $("ft-scoring-json").value = JSON.stringify(starter.scoring || {});
+    $("dl-trials").value = String(mode === "rlvr-grpo" ? 1 : 2);
+    $("ft-steps-wrap").hidden = mode !== "rlvr-grpo";
+    $("ft-group-wrap").hidden = mode !== "rlvr-grpo";
+    $("ft-epochs-wrap").hidden = mode !== "selfplay-sft";
+    if (mode === "rlvr-grpo") {
+      $("ft-steps").value = String(starter.steps || 6);
+      $("ft-group").value = String(starter.group_size || 4);
+      $("ft-lr").value = "0.0005";
+      $("examples-hint").textContent = "Pre-loaded with an incident JSON routing demo — trains with verifiable RL on GPU, then test it live!";
+    } else {
+      $("ft-epochs").value = String(starter.epochs || 6);
+      $("ft-lr").value = "0.0004";
+      $("examples-hint").textContent = "Pre-loaded with a ticket routing demo (0% → 100% on L4) — click Start now, or edit rows with your own data.";
     }
     updateCostEstimate();
   }
@@ -455,100 +481,103 @@
     state.autoDraftOnRun = false;
     state.promptScoring = p.scoring || {};
     $("prompt-input").value = p.prompt;
-    $("goal-input").value = p.goal;
+    $("prompt-goal").value = p.goal;
     $("objective-select").value = p.objective;
-    $("train-input").value = JSON.stringify(p.train, null, 2);
     $("holdout-input").value = JSON.stringify(p.holdout, null, 2);
-    document.querySelectorAll("#prompt-mode-bar .chip[data-preset]").forEach((c) => {
+    document.querySelectorAll("#panel-prompt .chip[data-preset]").forEach((c) => {
       c.classList.toggle("active", c.dataset.preset === name);
     });
     $("cases-badge").textContent = "Ready";
     $("cases-badge").className = "inline-badge";
-    $("cases-hint").textContent = `${p.train.length} train + ${p.holdout.length} unseen holdout cases loaded.`;
+    $("cases-hint").textContent = `${p.train.length} practice + ${p.holdout.length} unseen test cases loaded.`;
   }
 
-  function updateDatasetSummary() {
-    try {
-      const tr = JSON.parse($("train-input").value || "[]");
-      const ho = JSON.parse($("holdout-input").value || "[]");
-      $("ft-dataset-summary").textContent = `${tr.length} train examples + ${ho.length} unseen holdout cases loaded (edit in Advanced drawer below).`;
-      $("adv-summary-tag").textContent = `${tr.length} train · ${ho.length} holdout`;
-    } catch {
-      $("ft-dataset-summary").textContent = "Edit train & holdout JSON inside the Advanced drawer below.";
+  function loadGoalStarter(goalId) {
+    if (goalId === "specialist") {
+      loadSpecialistStarter(state.specialistMode);
+    } else if (goalId === "speedup") {
+      const s = getDlStarter("kernel-evolve");
+      if (s) {
+        $("ke-ref").value = s.reference_code || "";
+        $("ke-cand").value = s.candidate_code || "";
+        $("ke-shapes").value = JSON.stringify(s.shapes || [[256, 1024], [1024, 2048], [2048, 4096]]);
+        $("ke-dtype").value = s.dtype || "float16";
+        $("dl-trials").value = "2";
+      }
+      $("ke-goal").value = "Fuse RMSNorm + SiLU into a fast Triton GPU kernel passing exact accuracy checks.";
+    } else if (goalId === "model") {
+      const s = getDlStarter("autoresearch");
+      if (s) {
+        $("ar-code").value = s.code || "";
+        $("ar-budget-sec").value = String(s.time_budget_sec || 15);
+        $("dl-trials").value = "2";
+      }
+      $("ar-goal").value = "Minimize held-out validation error as far as possible within the time budget.";
+    } else if (goalId === "prompt") {
+      loadPromptPreset(state.promptPreset || "router");
     }
+    updateCostEstimate();
   }
 
-  function updateCostEstimate() {
-    const el = $("cost-estimate");
-    if (state.activeLoop === "prompt") {
-      el.textContent = "No GPU · ~$0.01–$0.05/run";
-      return;
-    }
-    const info = state.catalog || state.publicInfo;
-    const gpuId = $("gpu-tier-select").value || "L4";
-    const tier = (info && info.gpu_tiers ? info.gpu_tiers : []).find((g) => g.id === gpuId);
-    const trials = Math.max(1, Number($("dl-trials").value || 3));
-    if (!tier) {
-      el.textContent = "";
-      return;
-    }
-    const perMin = Number(tier.billed_usd_per_minute ?? tier.billed_usd_per_min ?? 0);
-    const estMin = state.activeLoop === "kernel-evolve" ? 0.25 * trials : 0.45 * trials;
-    const estUsd = Math.max(0.01, estMin * perMin);
-    el.textContent = `Est. ~$${estUsd.toFixed(2)} on ${tier.id} ($0 idle)`;
-  }
+  function selectGoal(goalId) {
+    state.activeGoal = goalId;
+    const isPrompt = goalId === "prompt";
+    const meta = GOAL_META[goalId] || GOAL_META.specialist;
 
-  function selectLoop(loopId, { resetStarter = true } = {}) {
-    state.activeLoop = loopId;
-    const isPrompt = loopId === "prompt";
-    const meta = LOOP_META[loopId] || LOOP_META.autoresearch;
-
-    document.querySelectorAll(".loop-card").forEach((c) => {
-      c.classList.toggle("active", !isPrompt && c.dataset.loop === loopId);
+    document.querySelectorAll("#goal-cards .loop-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.goal === goalId);
     });
-    $("prompt-mode-bar").hidden = !isPrompt;
-    $("prompt-mode-toggle").classList.toggle("active", isPrompt);
 
-    $("panel-autoresearch").hidden = loopId !== "autoresearch";
-    $("panel-kernel-evolve").hidden = loopId !== "kernel-evolve";
-    $("panel-finetune").hidden = !(loopId === "rlvr-grpo" || loopId === "selfplay-sft");
+    $("panel-specialist").hidden = goalId !== "specialist";
+    $("panel-speedup").hidden = goalId !== "speedup";
+    $("panel-model").hidden = goalId !== "model";
     $("panel-prompt").hidden = !isPrompt;
 
-    $("gpu-compute-row").hidden = isPrompt;
-    $("prompt-compute-row").hidden = !isPrompt;
-
-    $("adv-kernel").hidden = loopId !== "kernel-evolve";
-    $("adv-finetune").hidden = !(loopId === "rlvr-grpo" || loopId === "selfplay-sft");
+    $("adv-gpu-grid").hidden = isPrompt;
+    $("adv-finetune").hidden = goalId !== "specialist";
+    $("adv-kernel").hidden = goalId !== "speedup";
     $("adv-prompt").hidden = !isPrompt;
-    $("adv-dataset").hidden = !(loopId === "rlvr-grpo" || loopId === "selfplay-sft" || isPrompt);
-    $("ft-steps-wrap").hidden = loopId !== "rlvr-grpo";
-    $("ft-group-wrap").hidden = loopId !== "rlvr-grpo";
-    $("ft-epochs-wrap").hidden = loopId !== "selfplay-sft";
-    $("reset-starter-btn").hidden = isPrompt;
+    $("adv-holdout").hidden = !(goalId === "specialist" || isPrompt);
 
-    $("step1-label").innerHTML = `<span class="step-num">1</span> ${meta.step1}`;
-    $("goal-input").placeholder = meta.goalPlaceholder;
-    $("target-score-input").placeholder = meta.targetPlaceholder;
-    $("target-score-input").value = "";
-    $("run-btn").textContent = isPrompt ? "Improve my prompt →" : `Launch ${loopLabel(loopId)} on Modal GPU →`;
-
-    // Update empty console explainer
-    $("empty-loop-title").textContent = meta.title;
-    $("empty-loop-desc").textContent = meta.desc;
+    $("run-btn").textContent = meta.cta;
+    $("launch-sub").textContent = meta.sub;
+    $("empty-title").textContent = meta.emptyTitle;
+    $("empty-desc").textContent = meta.emptyDesc;
     $("how-1-title").textContent = meta.how1[0];
     $("how-1-desc").textContent = meta.how1[1];
     $("how-2-title").textContent = meta.how2[0];
     $("how-2-desc").textContent = meta.how2[1];
     $("how-3-title").textContent = meta.how3[0];
     $("how-3-desc").textContent = meta.how3[1];
-    $("adv-summary-tag").textContent = "";
 
-    if (resetStarter) loadLoopStarter(loopId, { force: true });
-    updateCostEstimate();
+    loadGoalStarter(goalId);
+  }
+
+  function updateCostEstimate() {
+    const el = $("cost-estimate");
+    const tag = $("adv-summary-tag");
+    if (state.activeGoal === "prompt") {
+      el.textContent = "Est. ~$0.01 · No GPU";
+      tag.textContent = "No GPU";
+      return;
+    }
+    const info = state.catalog || state.publicInfo;
+    const gpuId = $("gpu-tier-select").value || "L4";
+    const tier = (info && info.gpu_tiers ? info.gpu_tiers : []).find((g) => g.id === gpuId);
+    const trials = Math.max(1, Number($("dl-trials").value || 2));
+    tag.textContent = `Auto (${gpuId} · ${trials} rounds)`;
+    if (!tier) {
+      el.textContent = "";
+      return;
+    }
+    const perMin = Number(tier.billed_usd_per_minute ?? tier.billed_usd_per_min ?? 0);
+    const estMin = activeBackendLoop() === "kernel-evolve" ? 0.2 * trials : 0.4 * trials;
+    const estUsd = Math.max(0.01, estMin * perMin);
+    el.textContent = `Est. ~$${estUsd.toFixed(2)}`;
   }
 
   // -------------------------------------------------------------------------
-  // Live & Finished SVG Metric Trajectory Chart (100% strict-CSP safe!)
+  // Live & Finished SVG Improvement Curve (100% strict-CSP safe!)
   // -------------------------------------------------------------------------
 
   function svgEl(tag, attrs = {}, text = null) {
@@ -563,12 +592,12 @@
     const series = [];
     const hasBaselinePoint = (points || []).some((p) => p.status === "baseline" && typeof p.metric === "number");
     if (typeof baseline === "number" && !hasBaselinePoint) {
-      series.push({ label: "Base", value: baseline, status: "baseline" });
+      series.push({ label: "Before", value: baseline, status: "baseline" });
     }
     for (const p of points || []) {
       if (typeof p.metric === "number") {
         series.push({
-          label: p.status === "baseline" ? "Base" : `T${p.id}`,
+          label: p.status === "baseline" ? "Before" : `Round ${p.id}`,
           value: p.metric,
           status: p.status || "kept",
         });
@@ -576,34 +605,24 @@
     }
     if (series.length === 0) return false;
 
-    const W = 540;
-    const H = 176;
-    const padL = 56;
-    const padR = 24;
-    const padT = 20;
-    const padB = 30;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-
+    const W = 540, H = 172, padL = 56, padR = 24, padT = 20, padB = 30;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
     const allVals = series.map((s) => s.value);
     if (typeof target === "number") allVals.push(target);
-    let minV = Math.min(...allVals);
-    let maxV = Math.max(...allVals);
+    let minV = Math.min(...allVals), maxV = Math.max(...allVals);
     if (Math.abs(maxV - minV) < 1e-6) {
       minV = Math.max(0, minV - 0.1);
-      maxV = maxV + 0.1;
+      maxV += 0.1;
     } else {
       const span = maxV - minV;
-      minV = Math.max(metricName === "val_loss" || metricName === "speedup" || metricName === "holdout_accuracy" ? 0 : minV - span * 0.15, minV - span * 0.15);
-      maxV = maxV + span * 0.15;
+      minV = Math.max(0, minV - span * 0.15);
+      maxV += span * 0.15;
     }
 
     const xOf = (idx) => (series.length === 1 ? padL + plotW / 2 : padL + (idx / (series.length - 1)) * plotW);
     const yOf = (val) => padT + ((maxV - val) / (maxV - minV)) * plotH;
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Improvement progress chart" });
 
-    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${metricName} progression chart` });
-
-    // Subtle horizontal gridlines + Y labels
     for (let g = 0; g <= 2; g++) {
       const frac = g / 2;
       const val = maxV - frac * (maxV - minV);
@@ -613,57 +632,38 @@
         x: padL - 8, y: y + 4, fill: "#94a3b8", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "end",
       }, formatMetric(val, metricName)));
     }
-
-    // Baseline dashed reference line
     if (typeof baseline === "number") {
       const by = yOf(baseline);
-      svg.appendChild(svgEl("line", {
-        x1: padL, y1: by, x2: W - padR, y2: by, stroke: "#64748b", "stroke-width": 1, "stroke-dasharray": "4 4",
-      }));
+      svg.appendChild(svgEl("line", { x1: padL, y1: by, x2: W - padR, y2: by, stroke: "#64748b", "stroke-width": 1, "stroke-dasharray": "4 4" }));
     }
-
-    // Optional Target score line
     if (typeof target === "number") {
       const ty = yOf(target);
-      svg.appendChild(svgEl("line", {
-        x1: padL, y1: ty, x2: W - padR, y2: ty, stroke: "#818cf8", "stroke-width": 1.3, "stroke-dasharray": "5 3",
-      }));
-      svg.appendChild(svgEl("text", {
-        x: W - padR, y: Math.max(12, ty - 4), fill: "#a5b4fc", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "end",
-      }, `Target ${formatMetric(target, metricName)}`));
+      svg.appendChild(svgEl("line", { x1: padL, y1: ty, x2: W - padR, y2: ty, stroke: "#818cf8", "stroke-width": 1.3, "stroke-dasharray": "5 3" }));
     }
 
-    // Best-so-far frontier line
     let bestSoFar = series[0].value;
-    const pathCoords = series.map((pt, idx) => {
-      if (idx > 0) {
-        bestSoFar = direction === "lower" ? Math.min(bestSoFar, pt.value) : Math.max(bestSoFar, pt.value);
-      }
+    const coords = series.map((pt, idx) => {
+      if (idx > 0) bestSoFar = direction === "lower" ? Math.min(bestSoFar, pt.value) : Math.max(bestSoFar, pt.value);
       return `${xOf(idx).toFixed(1)},${yOf(bestSoFar).toFixed(1)}`;
     });
-    if (pathCoords.length >= 2) {
+    if (coords.length >= 2) {
       svg.appendChild(svgEl("polyline", {
-        points: pathCoords.join(" "), fill: "none", stroke: "#22c55e", "stroke-width": 2.4, "stroke-linecap": "round", "stroke-linejoin": "round",
+        points: coords.join(" "), fill: "none", stroke: "#22c55e", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round",
       }));
     }
 
-    // Trial points & X labels
     series.forEach((pt, idx) => {
-      const cx = xOf(idx);
-      const cy = yOf(pt.value);
+      const cx = xOf(idx), cy = yOf(pt.value);
       const fill = pt.status === "baseline" ? "#94a3b8" : pt.status === "kept" ? "#22c55e" : "#475569";
-      svg.appendChild(svgEl("circle", { cx, cy, r: pt.status === "kept" ? 5 : 4, fill, stroke: "#090b10", "stroke-width": 1.5 }));
+      svg.appendChild(svgEl("circle", { cx, cy, r: pt.status === "kept" ? 5.5 : 4, fill, stroke: "#090b10", "stroke-width": 1.5 }));
       svg.appendChild(svgEl("text", {
         x: cx, y: H - 8, fill: "#94a3b8", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "middle",
       }, pt.label));
-      if (idx === 0 || idx === series.length - 1 || pt.status === "kept") {
-        svg.appendChild(svgEl("text", {
-          x: cx, y: Math.max(12, cy - 9), fill: pt.status === "kept" ? "#86efac" : "#cbd5e1",
-          "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "middle",
-        }, formatMetric(pt.value, metricName)));
-      }
+      svg.appendChild(svgEl("text", {
+        x: cx, y: Math.max(12, cy - 9), fill: pt.status === "kept" ? "#86efac" : "#cbd5e1",
+        "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "middle",
+      }, formatMetric(pt.value, metricName)));
     });
-
     container.appendChild(svg);
     return true;
   }
@@ -708,7 +708,6 @@
     const detail = $("trial-detail");
     pills.innerHTML = "";
     detail.hidden = true;
-
     if (!Array.isArray(trials) || trials.length === 0) {
       block.hidden = true;
       return;
@@ -725,7 +724,7 @@
       head.className = "label-row";
       const title = document.createElement("strong");
       title.className = "small-heading";
-      title.textContent = `Trial #${t.id} — ${String(t.status || "").toUpperCase()}`;
+      title.textContent = t.status === "baseline" ? "Baseline" : `Round #${t.id} — ${String(t.status || "").toUpperCase()}`;
       const meta = document.createElement("span");
       meta.className = "mono muted small-text";
       const parts = [];
@@ -751,14 +750,14 @@
         const pre = document.createElement("pre");
         pre.className = "code-box small-code";
         pre.textContent = t.step_history
-          .map((s) => `Step ${s.step}: mean_reward=${s.mean_train_reward} | updated=${s.updated_samples} | loss=${s.loss}`)
+          .map((s) => `Step ${s.step}: reward=${s.mean_train_reward} | loss=${s.loss}`)
           .join("\n");
         detail.appendChild(pre);
       }
       if (Array.isArray(t.epoch_losses) && t.epoch_losses.length) {
         const pre = document.createElement("pre");
         pre.className = "code-box small-code";
-        pre.textContent = `Train pairs: ${t.train_pairs_count || "?"}\nEpoch losses: ${t.epoch_losses.join(" → ")}`;
+        pre.textContent = `Examples trained: ${t.train_pairs_count || "?"}\nTraining loss curve: ${t.epoch_losses.join(" → ")}`;
         detail.appendChild(pre);
       }
       if (t.diff) {
@@ -775,8 +774,7 @@
       }
     };
 
-    let defaultBtn = null;
-    let defaultTrial = null;
+    let defBtn = null, defTrial = null;
     for (const t of trials) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -785,16 +783,16 @@
       dot.className = "dot";
       const label = document.createElement("span");
       const mText = typeof t.metric === "number" ? formatMetric(t.metric, metricName) : (t.status || "failed");
-      label.textContent = `T${t.id}: ${mText}`;
+      label.textContent = t.status === "baseline" ? `Before: ${mText}` : `R${t.id}: ${mText}`;
       btn.append(dot, label);
       btn.addEventListener("click", () => showTrial(t, btn));
       pills.appendChild(btn);
-      if (t.status === "kept" || !defaultBtn) {
-        defaultBtn = btn;
-        defaultTrial = t;
+      if (t.status === "kept" || !defBtn) {
+        defBtn = btn;
+        defTrial = t;
       }
     }
-    if (defaultBtn && defaultTrial) showTrial(defaultTrial, defaultBtn);
+    if (defBtn && defTrial) showTrial(defTrial, defBtn);
   }
 
   function loraSnippetText(baseModel, filename) {
@@ -811,9 +809,7 @@
   async function triggerAuthenticatedDownload(url, fallbackName) {
     try {
       const headers = {};
-      if (state.apiKey && !url.includes("/v1/share/")) {
-        headers["Authorization"] = `Bearer ${state.apiKey}`;
-      }
+      if (state.apiKey && !url.includes("/v1/share/")) headers["Authorization"] = `Bearer ${state.apiKey}`;
       const resp = await fetch(url, { headers });
       if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
       const blob = await resp.blob();
@@ -829,12 +825,135 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
     } catch (err) {
-      showBanner(err.message || "Could not download artifact.", "warn");
+      showBanner(err.message || "Could not download file.", "warn");
     }
   }
 
   // -------------------------------------------------------------------------
-  // Render Active Job in Experiment Console
+  // Narrated Human Progress + Interactive Live Playground
+  // -------------------------------------------------------------------------
+
+  function renderNarratedSteps(req, prog) {
+    const ul = $("narrated-steps");
+    ul.innerHTML = "";
+    const stage = String(prog.stage || "");
+    const loop = req.loop || req.method || "prompt";
+    const steps = [];
+
+    if (req.kind === "dl") {
+      steps.push({ text: `Allocated isolated NVIDIA ${req.gpu || "L4"} cloud GPU`, active: !stage });
+      if (loop === "selfplay-sft") {
+        steps.push({ text: "Round 1: Measuring untrained baseline & fine-tuning neural weights on your examples", active: stage.includes("trial_1") });
+        if (stage.includes("trial_2") || (prog.trials || 0) >= 1) {
+          steps.push({ text: "Round 2: Analyzing mistakes, generating harder practice cases & re-verifying on unseen tests", active: stage.includes("trial_2") });
+        }
+      } else if (loop === "rlvr-grpo") {
+        steps.push({ text: "Running verifiable reinforcement learning (GRPO) weight updates on GPU", active: true });
+      } else if (loop === "kernel-evolve") {
+        steps.push({ text: "Benchmarking baseline PyTorch function speed on CUDA", active: stage === "baseline_gpu" });
+        if (stage && stage !== "baseline_gpu") {
+          steps.push({ text: "Rewriting into fused Triton GPU kernels & checking exact accuracy", active: true });
+        }
+      } else {
+        steps.push({ text: "Training baseline neural network on GPU to record starting error", active: stage === "baseline_gpu" });
+        if (stage && stage !== "baseline_gpu") {
+          steps.push({ text: "Proposing & training upgraded PyTorch architectures/optimizers", active: true });
+        }
+      }
+    } else {
+      steps.push({ text: "Testing your original prompt on unseen cases", active: !stage });
+      steps.push({ text: "Rewriting instructions from mistakes & verifying winner", active: Boolean(stage) });
+    }
+
+    for (const s of steps) {
+      const li = document.createElement("li");
+      if (s.active) li.className = "active-step";
+      li.textContent = s.text;
+      ul.appendChild(li);
+    }
+  }
+
+  function setupPlayground(job) {
+    const block = $("playground-block");
+    if (!job.predict_url) {
+      block.hidden = true;
+      return;
+    }
+    block.hidden = false;
+    const req = job.request || {};
+    const res = job.result || {};
+    $("playground-badge").textContent = res.checkpoint_id ? `Hosted on ${res.gpu_name || "Cloud GPU"}` : "Hosted Prompt Ready";
+    $("playground-result").hidden = true;
+    $("playground-error").hidden = true;
+    $("pg-meta").hidden = true;
+
+    // Pick 3 super-helpful quick-test chips from unseen holdout cases (or sensible defaults)
+    const chipsWrap = $("playground-chips");
+    chipsWrap.innerHTML = "";
+    const holdout = (req.task && Array.isArray(req.task.holdout)) ? req.task.holdout : [];
+    const samples = holdout.length
+      ? holdout.slice(0, 3).map((h) => h.input)
+      : [
+          "I cannot log in to view my latest invoice — account locked!",
+          "My card was charged twice today — need an urgent refund!",
+          "How do I invite a new teammate to our workspace?",
+        ];
+    for (const text of samples) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.textContent = text.length > 42 ? text.slice(0, 40) + "…" : text;
+      btn.addEventListener("click", () => {
+        $("playground-input").value = text;
+        runPlaygroundPredict(text);
+      });
+      chipsWrap.appendChild(btn);
+    }
+
+    const key = state.apiKey || "<YOUR_API_KEY>";
+    $("hosted-api-snippet").textContent =
+      `curl -X POST ${job.predict_url} \\\n` +
+      `  -H "Authorization: Bearer ${key}" \\\n` +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"input": "${(samples[0] || "Test input").replaceAll('"', '\\"')}", "compare_baseline": false}'`;
+  }
+
+  async function runPlaygroundPredict(inputText) {
+    if (!state.activeJob || !state.activeJob.predict_url) return;
+    const btn = $("playground-btn");
+    const errEl = $("playground-error");
+    errEl.hidden = true;
+    btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = "Running on GPU...";
+    try {
+      await ensureApiKey();
+      const predPath = new URL(state.activeJob.predict_url).pathname;
+      const out = await api(predPath, {
+        method: "POST",
+        body: { input: inputText, compare_baseline: true },
+      });
+      $("pg-before").textContent = out.baseline_output || "(empty)";
+      $("pg-after").textContent = out.trained_output || "(empty)";
+      $("playground-result").hidden = false;
+      const bits = [];
+      if (out.gpu_name) bits.push(out.gpu_name);
+      if (typeof out.gpu_seconds === "number") bits.push(`${out.gpu_seconds}s`);
+      if (typeof out.billed_microusd === "number") bits.push(`Billed ${usd(out.billed_microusd)}`);
+      $("pg-meta").textContent = bits.join(" · ");
+      $("pg-meta").hidden = bits.length === 0;
+      if (out.usage) updateUsageUI(out.usage);
+    } catch (err) {
+      errEl.textContent = err.message || "Prediction failed.";
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Render Active Job in Console
   // -------------------------------------------------------------------------
 
   function renderJob(job) {
@@ -853,38 +972,24 @@
     const res = job.result;
 
     if (running) {
-      const stageLabels = {
-        baseline_gpu: `Running baseline on Modal ${req.gpu || "GPU"}...`,
-        propose: "Proposing mutations from GPU telemetry...",
-      };
-      let label = stageLabels[prog.stage] || (prog.stage ? `Stage: ${prog.stage.replaceAll("_", " ")}` : "Queued for worker...");
-      if (prog.stage && prog.stage.startsWith("gpu_trial_")) {
-        label = `Executing ${prog.stage.replaceAll("_", " ")} on Modal ${req.gpu || "GPU"}...`;
-      } else if (prog.stage && (prog.stage.startsWith("grpo_") || prog.stage.startsWith("selfplay_"))) {
-        label = `Training LoRA weights on Modal ${req.gpu || "GPU"} (${prog.stage.replaceAll("_", " ")})...`;
-      }
-      $("progress-title").textContent = label;
+      $("progress-title").textContent = isDl
+        ? `Training on cloud NVIDIA ${req.gpu || "L4"} GPU...`
+        : "Optimizing and testing on unseen cases...";
       const bits = [];
-      if (prog.trials !== undefined && prog.planned_trials) bits.push(`Trial ${prog.trials}/${prog.planned_trials}`);
-      if (typeof prog.gpu_seconds === "number" && prog.gpu_seconds > 0) bits.push(`${prog.gpu_seconds}s GPU elapsed`);
-      if (job.usage && job.usage.spent_microusd) bits.push(`Spent ${usd(job.usage.spent_microusd)}`);
-      $("progress-sub").textContent = bits.join(" · ") || "Allocating serverless GPU container...";
+      if (typeof prog.gpu_seconds === "number" && prog.gpu_seconds > 0) bits.push(`${prog.gpu_seconds}s GPU time`);
+      if (job.usage && job.usage.spent_microusd) bits.push(`Cost so far: ${usd(job.usage.spent_microusd)}`);
+      $("progress-sub").textContent = bits.join(" · ") || "Usually takes 15–45 seconds...";
+      renderNarratedSteps(req, prog);
 
-      // Live SVG curve during execution if trace has metrics
       const trace = Array.isArray(prog.trace) ? prog.trace : [];
       if (trace.length > 0) {
         const mName = req.loop === "autoresearch" ? "val_loss" : req.loop === "kernel-evolve" ? "speedup" : "holdout_accuracy";
         const dir = prog.direction || (mName === "val_loss" ? "lower" : "higher");
-        $("curve-title").textContent = `Live ${mName} curve`;
-        $("curve-meta").textContent = typeof prog.best_metric === "number" ? `Best: ${formatMetric(prog.best_metric, mName)}` : "";
-        const drawn = renderCurve($("curve-chart"), {
-          baseline: prog.baseline_metric,
-          points: trace,
-          metricName: mName,
-          direction: dir,
-          target: req.target_score,
+        $("curve-title").textContent = "Live Improvement Curve";
+        $("curve-meta").textContent = typeof prog.best_metric === "number" ? `Best so far: ${formatMetric(prog.best_metric, mName)}` : "";
+        $("curve-block").hidden = !renderCurve($("curve-chart"), {
+          baseline: prog.baseline_metric, points: trace, metricName: mName, direction: dir, target: req.target_score,
         });
-        $("curve-block").hidden = !drawn;
       } else {
         $("curve-block").hidden = true;
       }
@@ -899,32 +1004,24 @@
     }
 
     $("proof-summary").hidden = false;
-
     const metricName = res.metric_name || "holdout";
     const direction = res.direction || "higher";
     const baseMetric = res.baseline_metric !== undefined ? res.baseline_metric : res.baseline_holdout;
     const candMetric = res.candidate_metric !== undefined ? res.candidate_metric : res.candidate_holdout;
     const verdict = (res.evidence && res.evidence.verdict) || (res.accepted ? "improved" : "not_improved");
 
-    // Final SVG trajectory chart
     const curveDrawn = renderCurve($("curve-chart"), {
-      baseline: baseMetric,
-      points: res.trials || [],
-      metricName,
-      direction,
-      target: res.target_score,
+      baseline: baseMetric, points: res.trials || [], metricName, direction, target: res.target_score,
     });
     $("curve-block").hidden = !curveDrawn;
     if (curveDrawn) {
-      $("curve-title").textContent = `${loopLabel(res.method || req.loop)} · ${metricName} trajectory`;
-      $("curve-meta").textContent = res.target_reached ? "Target reached — stopped early" : `${(res.trials || []).length} trials`;
+      $("curve-title").textContent = `${loopLabel(res.method || req.loop)} · Progress`;
+      $("curve-meta").textContent = res.target_reached ? "Target reached early!" : `${(res.trials || []).length} rounds verified`;
     }
 
-    // Verdict banner
-    const banner = $("verdict-banner");
-    banner.className = `verdict-banner ${verdict}`;
+    $("verdict-banner").className = `verdict-banner ${verdict}`;
     const vBadge = $("verdict-badge");
-    vBadge.textContent = verdict === "improved" ? "Verified Improvement" : verdict === "promising" ? "Promising Gain" : "No Verified Gain";
+    vBadge.textContent = verdict === "improved" ? "Verified Winner!" : verdict === "promising" ? "Promising Gain" : "Completed";
     vBadge.className = `pill ${verdict === "improved" ? "live" : verdict === "promising" ? "demo" : ""}`;
 
     const hwBadge = $("gpu-hw-badge");
@@ -937,21 +1034,24 @@
     }
 
     const costSpent = job.usage ? job.usage.spent_microusd : 0;
-    $("m-cost").textContent = costSpent ? `Billed ${usd(costSpent)}` : "";
-    $("m-base-label").textContent = metricName === "val_loss" ? "Baseline val_loss" : metricName === "speedup" ? "Baseline Speed" : "Baseline Holdout";
-    $("m-cand-label").textContent = metricName === "val_loss" ? "Winner val_loss" : metricName === "speedup" ? "Winner Speedup" : "Winner Holdout";
+    $("m-cost").textContent = costSpent ? `Cost: ${usd(costSpent)}` : "";
+    $("m-base-label").textContent = metricName === "val_loss" ? "Before (Error)" : metricName === "speedup" ? "Before (Speed)" : "Before (Accuracy)";
+    $("m-cand-label").textContent = metricName === "val_loss" ? "After (Error)" : metricName === "speedup" ? "After (Speed)" : "After (Accuracy)";
     $("m-baseline").textContent = formatMetric(baseMetric, metricName);
     $("m-candidate").textContent = formatMetric(candMetric, metricName);
-    $("m-delta").textContent = formatDelta(baseMetric, candMetric, metricName, direction);
+    $("m-delta").textContent = formatDelta(baseMetric, candMetric, metricName);
     $("verdict-note").textContent = (res.evidence && res.evidence.note) || "";
 
-    // Download / Copy buttons
+    // Interactive Live Playground (for trained LoRA models & upgraded prompts!)
+    setupPlayground(job);
+
+    // Download & Copy buttons
     const dlBtn = $("download-winner-btn");
     const copyBtn = $("copy-winner-btn");
     if (job.download_url) {
       dlBtn.hidden = false;
       dlBtn.textContent = res.checkpoint_id
-        ? `Download LoRA .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "adapter"})`
+        ? `Download Weights .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "LoRA"})`
         : `Download ${res.download_filename || "winner.py"}`;
       dlBtn.onclick = () => triggerAuthenticatedDownload(job.download_url, res.download_filename || "artifact.bin");
     } else {
@@ -963,9 +1063,9 @@
       $("winner-code-block").hidden = true;
       $("lora-block").hidden = false;
       $("lora-meta-title").textContent = `${res.checkpoint_id}.zip · ${res.base_model || "Qwen"}`;
-      $("lora-size-tag").textContent = res.artifact_bytes ? `${(res.artifact_bytes / 1e6).toFixed(1)} MB PEFT LoRA` : "LoRA Ready";
+      $("lora-size-tag").textContent = res.artifact_bytes ? `${(res.artifact_bytes / 1e6).toFixed(1)} MB` : "Ready";
       $("lora-snippet").textContent = loraSnippetText(res.base_model || "Qwen/Qwen2.5-0.5B-Instruct", res.download_filename || `${res.checkpoint_id}.zip`);
-      copyBtn.textContent = "Copy PEFT load snippet";
+      copyBtn.textContent = "Copy Python load code";
       copyBtn.dataset.copyValue = $("lora-snippet").textContent;
     } else {
       $("lora-block").hidden = true;
@@ -979,15 +1079,12 @@
     $("copy-share-btn").hidden = !job.share_url;
     $("copy-share-btn").dataset.shareUrl = job.share_url || "";
 
-    // Trial Inspector
+    // Technical details inside collapsible drawer
     renderTrialInspector(res.trials || [], metricName);
-
-    // Unified Diff
     const diffText = res.code_diff || res.prompt_diff || "";
     $("diff-block").hidden = !diffText;
     if (diffText) renderDiff($("diff-view"), diffText);
 
-    // Fixed & Regressed holdout cases
     const fixed = res.fixed_cases || [];
     $("fixed-block").hidden = fixed.length === 0;
     if (fixed.length) renderCaseCards($("fixed-list"), fixed);
@@ -996,7 +1093,7 @@
     $("regressed-block").hidden = regressed.length === 0;
     if (regressed.length) renderCaseCards($("regressed-list"), regressed);
 
-    // Platform Recursive Self-Improvement attribution
+    // Compact Platform Self-Improvement card
     const ml = res.meta_learning;
     const mlBlock = $("meta-learning-block");
     const mlCard = $("meta-learning-card");
@@ -1007,11 +1104,11 @@
       top.className = "label-row";
       const heading = document.createElement("strong");
       heading.className = "small-heading";
-      heading.textContent = `Engine Gen v${ml.active_generation || 1}`;
+      heading.textContent = `Powered by RSI Engine Gen v${ml.active_generation || 1}`;
       const tag = document.createElement("span");
       tag.className = `pill ${ml.learned ? "live" : ""}`;
       tag.textContent = ml.learned
-        ? `Queue: ${ml.pending_trajectories || 0}/${ml.auto_evolve_every || 10} for Gen v${(ml.active_generation || 1) + 1}`
+        ? `Upgrade queue: ${ml.pending_trajectories || 0}/${ml.auto_evolve_every || 5}`
         : "Private opt-out";
       top.append(heading, tag);
       mlCard.appendChild(top);
@@ -1019,20 +1116,13 @@
       if (Array.isArray(ml.accelerated_by) && ml.accelerated_by.length) {
         const p = document.createElement("p");
         p.className = "small-text muted";
-        const names = ml.accelerated_by.map((x) => `${x.title} (${Math.round((x.win_rate || 0) * 100)}% win)`).join(" · ");
-        p.textContent = `Accelerated by Playbooks: ${names}`;
+        p.textContent = `Accelerated by ${ml.accelerated_by.length} proven GPU strategies from prior runs.`;
         mlCard.appendChild(p);
       }
-      if (Array.isArray(ml.promoted_strategies) && ml.promoted_strategies.length) {
+      if (ml.trajectory_saved) {
         const p = document.createElement("p");
         p.className = "small-text";
-        p.textContent = `Reinforced in Playbook Bank: ${ml.promoted_strategies.map((x) => x.title).join(", ")}${ml.trajectory_saved ? " (+1 anonymized trajectory added for Meta-LoRA training)" : ""}`;
-        mlCard.appendChild(p);
-      }
-      if (Array.isArray(ml.traps_recorded) && ml.traps_recorded.length) {
-        const p = document.createElement("p");
-        p.className = "small-text muted";
-        p.textContent = `Failure traps logged so future runs avoid them: ${ml.traps_recorded.join(", ")}`;
+        p.textContent = "This verified win made RSI Library smarter for future runs (anonymized metrics only).";
         mlCard.appendChild(p);
       }
     } else {
@@ -1041,7 +1131,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Polling & Submission
+  // Polling & Launch Submission
   // -------------------------------------------------------------------------
 
   function stopPolling() {
@@ -1085,8 +1175,7 @@
 
     try {
       await ensureApiKey();
-      const loop = state.activeLoop;
-      const goal = $("goal-input").value.trim();
+      const loop = activeBackendLoop();
       const rawTarget = $("target-score-input").value.trim();
       const targetScore = rawTarget === "" ? null : Number(rawTarget);
       if (targetScore !== null && !Number.isFinite(targetScore)) {
@@ -1096,28 +1185,30 @@
       let payload;
       if (loop === "prompt") {
         const promptText = $("prompt-input").value.trim();
-        if (!promptText) throw new Error("Enter a prompt to optimize.");
+        const goal = $("prompt-goal").value.trim();
+        if (!promptText) throw new Error("Enter a prompt to upgrade.");
+        let train = (PROMPT_PRESETS[state.promptPreset] || PROMPT_PRESETS.router).train;
+        let holdout;
         if (state.autoDraftOnRun) {
-          btn.textContent = "Drafting unseen test cases...";
+          btn.textContent = "Creating unseen test cases...";
           const drafted = await api("/v1/draft-tests", {
             method: "POST",
             body: {
               prompt: promptText,
-              goal: goal || "Improve reliability on edge cases",
+              goal: goal || "Improve accuracy on edge cases",
               objective: $("objective-select").value,
               proposer_model: $("proposer-model-select").value || undefined,
             },
           });
-          const trList = (drafted.task && drafted.task.train) || drafted.train || [];
-          const hoList = (drafted.task && drafted.task.holdout) || drafted.holdout || [];
-          $("train-input").value = JSON.stringify(trList, null, 2);
-          $("holdout-input").value = JSON.stringify(hoList, null, 2);
+          train = (drafted.task && drafted.task.train) || drafted.train || train;
+          holdout = (drafted.task && drafted.task.holdout) || drafted.holdout || [];
+          $("holdout-input").value = JSON.stringify(holdout, null, 2);
           state.promptScoring = drafted.scoring || {};
           state.autoDraftOnRun = false;
           updateUsageUI(drafted.usage);
+        } else {
+          holdout = parseJsonField("holdout-input", "Unseen test split");
         }
-        const train = parseJsonField("train-input", "Train split");
-        const holdout = parseJsonField("holdout-input", "Holdout split");
         payload = {
           optimizer: $("optimizer-select").value || "auto",
           model: $("target-model-select").value || undefined,
@@ -1134,14 +1225,19 @@
           method_options: { max_trials: Number($("prompt-trials").value || 4) },
         };
       } else {
+        const goalText = loop === "kernel-evolve"
+          ? $("ke-goal").value.trim()
+          : loop === "autoresearch"
+          ? $("ar-goal").value.trim()
+          : $("sp-instruction").value.trim();
+
         payload = {
           kind: "dl",
           loop,
           gpu: $("gpu-tier-select").value || "L4",
-          max_trials: Number($("dl-trials").value || 3),
-          budget_usd: Number($("dl-budget").value || 2.0),
-          goal,
-          seed: Number($("dl-seed").value || 42),
+          max_trials: Number($("dl-trials").value || 2),
+          budget_usd: Number($("dl-budget").value || 1.0),
+          goal: goalText,
           allow_platform_learning: $("allow-learning-toggle").checked,
           proposer_model: $("proposer-model-select").value || undefined,
         };
@@ -1156,14 +1252,24 @@
           payload.shapes = parseJsonField("ke-shapes", "Tensor shapes");
           payload.dtype = $("ke-dtype").value || "float16";
         } else {
+          const tableRows = readExamplesTable();
+          if (tableRows.length < 2) {
+            throw new Error("Add at least 2 Input → Right Answer examples in the table.");
+          }
+          let holdoutRows = parseJsonField("holdout-input", "Unseen test split");
+          // If the user wrote their own custom examples (8+ rows) and didn't edit holdout JSON,
+          // automatically create a clean unseen holdout split so beginners never hit JSON errors!
+          if (state.customExamplesDirty && tableRows.length >= 8) {
+            const splitAt = Math.max(2, tableRows.length - 6);
+            holdoutRows = tableRows.slice(splitAt);
+            payload.task = { train: tableRows.slice(0, splitAt), holdout: holdoutRows };
+          } else {
+            payload.task = { train: tableRows, holdout: holdoutRows };
+          }
           payload.base_model = $("ft-base-model").value;
-          payload.system_prompt = $("ft-system-prompt").value;
+          payload.system_prompt = $("sp-instruction").value.trim() || "Follow the instructions accurately.";
           payload.objective = $("ft-objective").value;
-          payload.scoring = parseJsonField("ft-scoring-json", "Verifier scoring config");
-          payload.task = {
-            train: parseJsonField("train-input", "Train split"),
-            holdout: parseJsonField("holdout-input", "Holdout split"),
-          };
+          payload.scoring = parseJsonField("ft-scoring-json", "Scoring config");
           payload.lr = Number($("ft-lr").value || 0.0004);
           if (loop === "rlvr-grpo") {
             payload.steps = Number($("ft-steps").value || 6);
@@ -1174,15 +1280,15 @@
         }
       }
 
-      btn.textContent = loop === "prompt" ? "Starting optimization..." : `Dispatching to Modal ${payload.gpu}...`;
+      btn.textContent = loop === "prompt" ? "Starting..." : "Spinning up cloud GPU...";
       const job = await api("/v1/optimize", { method: "POST", body: payload });
       renderJob(job);
       pollJob(job.id);
     } catch (err) {
       errEl.hidden = false;
-      errEl.textContent = err.message || "Launch failed.";
+      errEl.textContent = err.message || "Could not start run.";
       if (err.status === 402) {
-        showBanner("Out of credits. Top up a prepaid GPU credit pack on the Runs & Credits tab.", "warn");
+        showBanner("Out of credits. Top up a compute credit pack on the My Models & Credits tab.", "warn");
       }
     } finally {
       btn.disabled = false;
@@ -1191,7 +1297,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Tab 2: Chat & API Snippets
+  // Tab 2: Use in Chat & Apps
   // -------------------------------------------------------------------------
 
   function renderSnippets() {
@@ -1210,25 +1316,30 @@
     }, null, 2);
 
     $("chat-ex-1").textContent =
-      `Use RSI Library MCP (launch_dl_loop) to run Autoresearch on a Modal L4 GPU with max_trials=3 and target_score=0.10. Poll get_run until finished and show me the before/after val_loss, diff, and proof URL.`;
+      `Use RSI Library to train a specialist AI on our support ticket codes (selfplay-sft on L4), wait until it hits 100% accuracy, and then test it with predict_model on "I cannot log in to view my March invoice".`;
     $("chat-ex-2").textContent =
-      `Use RSI Library MCP (launch_dl_loop) to run Kernel Evolve on a Modal L4 GPU to fuse RMSNorm + SiLU into a Triton kernel. Return the verified speedup, max numerical diff, and download link.`;
+      `Use RSI Library to speed up my PyTorch RMSNorm + SiLU function on an L4 GPU (kernel-evolve), verify exact numerical accuracy, and give me the speedup proof link and kernel.py download.`;
     $("chat-ex-3").textContent =
-      `Use RSI Library MCP (launch_dl_loop) to run RLVR/GRPO LoRA fine-tuning on Qwen/Qwen2.5-0.5B-Instruct on a Modal L4 GPU and return the blind holdout accuracy jump and LoRA .zip download URL.`;
+      `Use RSI Library to run Autoresearch on an L4 GPU until held-out error drops below 0.15, then show me the before/after error drop and winning train.py diff.`;
 
-    const curlBodies = {
-      autoresearch: { loop: "autoresearch", gpu: "L4", time_budget_sec: 15, max_trials: 3, target_score: 0.1, budget_usd: 1.0 },
-      "kernel-evolve": { loop: "kernel-evolve", gpu: "L4", max_trials: 3, target_score: 10.0, budget_usd: 1.0 },
-      "rlvr-grpo": { loop: "rlvr-grpo", gpu: "L4", base_model: "Qwen/Qwen2.5-0.5B-Instruct", steps: 6, max_trials: 2, budget_usd: 1.5 },
-      "selfplay-sft": { loop: "selfplay-sft", gpu: "L4", base_model: "Qwen/Qwen2.5-0.5B-Instruct", epochs: 6, max_trials: 2, budget_usd: 1.5 },
-      prompt: {
-        optimizer: "auto",
-        artifact: { type: "prompt", text: "Classify support messages as billing or account." },
-        objective: "normalized",
-        task: { train: PROMPT_PRESETS.router.train.slice(0, 2), holdout: PROMPT_PRESETS.router.holdout.slice(0, 6) },
-      },
+    if (state.activeCurlLoop === "predict") {
+      const sampleJob = (state.activeJob && state.activeJob.predict_url)
+        ? state.activeJob.predict_url
+        : `${origin}/v1/models/<YOUR_JOB_ID>/predict`;
+      $("curl-snippet").textContent =
+        `curl -X POST ${sampleJob} \\\n` +
+        `  -H "Authorization: Bearer ${key}" \\\n` +
+        `  -H "Content-Type: application/json" \\\n` +
+        `  -d '{"input": "I cannot sign in to view my invoice!", "compare_baseline": true}'`;
+      return;
+    }
+
+    const bodies = {
+      "selfplay-sft": { loop: "selfplay-sft", gpu: "L4", max_trials: 2, epochs: 6, budget_usd: 1.0 },
+      "kernel-evolve": { loop: "kernel-evolve", gpu: "L4", max_trials: 2, budget_usd: 0.5 },
+      autoresearch: { loop: "autoresearch", gpu: "L4", time_budget_sec: 15, max_trials: 2, budget_usd: 0.5 },
     };
-    const body = curlBodies[state.activeCurlLoop] || curlBodies.autoresearch;
+    const body = bodies[state.activeCurlLoop] || bodies["selfplay-sft"];
     $("curl-snippet").textContent =
       `curl -X POST ${origin}/v1/optimize \\\n` +
       `  -H "Authorization: Bearer ${key}" \\\n` +
@@ -1237,7 +1348,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Tab 3: Runs & Credits (History + Stripe Checkout)
+  // Tab 3: My Models, Credits & Live Engine Evolution
   // -------------------------------------------------------------------------
 
   function updateUsageUI(usage) {
@@ -1252,9 +1363,9 @@
     const grid = $("packs-grid");
     grid.innerHTML = "";
     $("billing-mode-note").textContent = billingEnabled
-      ? "One-time Stripe Checkout top-up. Credits never expire and cover both Modal GPUs and LLM tokens."
+      ? "One-time Stripe Checkout top-up. Credits never expire and cover cloud GPUs + hosted model calls."
       : mode === "demo"
-      ? "Demo billing mode: clicking a pack adds instant test credits to this workspace."
+      ? "Test billing mode: click any pack to add instant test compute credits."
       : "Stripe Checkout is not configured yet on this server.";
 
     for (const p of packs || []) {
@@ -1309,7 +1420,7 @@
     const info = state.catalog || state.publicInfo;
     if (info) renderPacks(info.credit_packs, Boolean(info.stripe_enabled), info.mode);
     if (!state.apiKey) {
-      $("b-workspace").textContent = "No workspace connected yet — click 'Start free' or launch any GPU loop.";
+      $("b-workspace").textContent = "Click Start on any goal to get your instant $1.00 free workspace.";
       $("payments-list").innerHTML = `<p class="muted small-text">No payments yet.</p>`;
       return;
     }
@@ -1321,7 +1432,7 @@
       const list = $("payments-list");
       list.innerHTML = "";
       if (!data.payments || !data.payments.length) {
-        list.innerHTML = `<p class="muted small-text">No Stripe top-ups yet.</p>`;
+        list.innerHTML = `<p class="muted small-text">No credit top-ups yet.</p>`;
         return;
       }
       for (const pay of data.payments) {
@@ -1348,7 +1459,7 @@
         ? `${Math.round(evo.active_benchmark_score * 100)}%`
         : "Baseline";
       $("evo-playbooks").textContent = String(evo.strategies_count || 0);
-      $("evo-queue").textContent = `${evo.pending_trajectories || 0} / ${evo.auto_evolve_every || 10}`;
+      $("evo-queue").textContent = `${evo.pending_trajectories || 0} / ${evo.auto_evolve_every || 5}`;
 
       const badge = $("evo-badge");
       badge.hidden = false;
@@ -1359,7 +1470,7 @@
 
       const pbList = $("evo-playbooks-list");
       pbList.innerHTML = "";
-      for (const pb of (evo.top_playbooks || []).slice(0, 6)) {
+      for (const pb of (evo.top_playbooks || []).slice(0, 5)) {
         const row = document.createElement("div");
         row.className = "history-row";
         const main = document.createElement("div");
@@ -1375,7 +1486,7 @@
         meta.append(loopPill, title);
         const desc = document.createElement("span");
         desc.className = "muted small-text";
-        desc.textContent = pb.pattern.slice(0, 150);
+        desc.textContent = pb.pattern.slice(0, 145);
         main.append(meta, desc);
 
         const stat = document.createElement("span");
@@ -1401,12 +1512,6 @@
         st.className = `pill ${g.status === "active" ? "live" : g.status === "rejected" ? "err" : ""}`;
         st.textContent = g.status;
         meta.append(title, st);
-        if (g.proposer_checkpoint_id) {
-          const ck = document.createElement("span");
-          ck.className = "pill gpu mono";
-          ck.textContent = g.proposer_checkpoint_id.slice(0, 16);
-          meta.appendChild(ck);
-        }
         const notes = document.createElement("span");
         notes.className = "muted small-text";
         notes.textContent = g.notes || "";
@@ -1423,7 +1528,7 @@
 
       const trapsList = $("evo-traps-list");
       trapsList.innerHTML = "";
-      for (const tr of (evo.top_traps || []).slice(0, 4)) {
+      for (const tr of (evo.top_traps || []).slice(0, 3)) {
         const row = document.createElement("div");
         row.className = "history-row";
         const main = document.createElement("div");
@@ -1433,27 +1538,27 @@
         title.textContent = `${loopLabel(tr.loop)}: ${tr.title}`;
         const desc = document.createElement("span");
         desc.className = "muted small-text";
-        desc.textContent = tr.pattern.slice(0, 150);
+        desc.textContent = tr.pattern.slice(0, 145);
         main.append(title, desc);
-        row.appendChild(main);
+        row.append(main);
         trapsList.appendChild(row);
       }
     } catch {
-      // Non-fatal public telemetry fetch
+      // Non-fatal
     }
   }
 
   async function loadRuns() {
     const list = $("runs-list");
     if (!state.apiKey) {
-      list.innerHTML = `<p class="muted small-text">Launch any GPU loop on the Loops tab to see your run history and downloadable weights here.</p>`;
+      list.innerHTML = `<p class="muted small-text">Run any improvement on the Improve tab to see your trained models, hosted endpoints, and downloads here.</p>`;
       return;
     }
     try {
       const data = await api("/v1/jobs?limit=30");
       list.innerHTML = "";
       if (!data.jobs || !data.jobs.length) {
-        list.innerHTML = `<p class="muted small-text">No experiments run yet.</p>`;
+        list.innerHTML = `<p class="muted small-text">No models or runs yet.</p>`;
         return;
       }
       for (const j of data.jobs) {
@@ -1479,7 +1584,7 @@
         }
         const sPill = document.createElement("span");
         sPill.className = `pill ${j.state === "succeeded" && res.accepted ? "live" : j.state === "failed" ? "err" : ""}`;
-        sPill.textContent = j.state === "succeeded" ? (res.accepted ? "improved" : "completed") : j.state;
+        sPill.textContent = j.state === "succeeded" ? (res.accepted ? "verified winner" : "completed") : j.state;
         meta.appendChild(sPill);
 
         const sub = document.createElement("span");
@@ -1500,21 +1605,22 @@
 
         const openBtn = document.createElement("button");
         openBtn.type = "button";
-        openBtn.className = "btn secondary small";
-        openBtn.textContent = "Inspect";
+        openBtn.className = j.predict_url ? "btn primary small" : "btn secondary small";
+        openBtn.textContent = j.predict_url ? "Test Live" : "Inspect";
         openBtn.addEventListener("click", async () => {
           const full = await api(`/v1/jobs/${j.id}`);
           switchTab("loops");
           renderJob(full);
           if (full.state === "queued" || full.state === "running") pollJob(full.id);
+          else if (full.predict_url) $("playground-input").focus();
         });
         actions.appendChild(openBtn);
 
         if (j.download_url) {
           const dlBtn = document.createElement("button");
           dlBtn.type = "button";
-          dlBtn.className = "btn primary small";
-          dlBtn.textContent = res.checkpoint_id ? "LoRA .zip" : "Download";
+          dlBtn.className = "btn secondary small";
+          dlBtn.textContent = res.checkpoint_id ? "Weights .zip" : "Download";
           dlBtn.addEventListener("click", () => triggerAuthenticatedDownload(j.download_url, res.download_filename || "winner.py"));
           actions.appendChild(dlBtn);
         }
@@ -1557,8 +1663,8 @@
 
       $("share-title").textContent = `${loopLabel(data.loop || res.method)} Proof`;
       $("share-sub").textContent = isDl
-        ? `${res.gpu_name || data.gpu || "Modal GPU"} · ${res.gpu_seconds_total || 0}s GPU compute · ${data.goal || "Verified deep-learning RSI run"}`
-        : "Verified holdout prompt optimization";
+        ? `${res.gpu_name || data.gpu || "Cloud GPU"} · ${res.gpu_seconds_total || 0}s GPU compute · ${data.goal || "Verified deep-learning RSI run"}`
+        : "Verified holdout prompt improvement";
 
       card.innerHTML = "";
       const banner = document.createElement("div");
@@ -1566,16 +1672,16 @@
       banner.innerHTML = `
         <div class="verdict-top">
           <div class="btn-row">
-            <span class="pill ${verdict === "improved" ? "live" : verdict === "promising" ? "demo" : ""}">${verdict === "improved" ? "Verified Improvement" : verdict === "promising" ? "Promising Gain" : "Completed"}</span>
+            <span class="pill ${verdict === "improved" ? "live" : verdict === "promising" ? "demo" : ""}">${verdict === "improved" ? "Verified Winner!" : "Completed"}</span>
             ${isDl && res.gpu_name ? `<span class="pill gpu">${res.gpu_name} · ${res.gpu_seconds_total || 0}s</span>` : ""}
           </div>
-          <span class="mono muted small-text">${data.usage && data.usage.spent_microusd ? "Billed " + usd(data.usage.spent_microusd) : ""}</span>
+          <span class="mono muted small-text">${data.usage && data.usage.spent_microusd ? "Cost: " + usd(data.usage.spent_microusd) : ""}</span>
         </div>
         <div class="score-hero">
-          <div class="score-col"><span class="score-label">Baseline</span><strong>${formatMetric(baseMetric, metricName)}</strong></div>
+          <div class="score-col"><span class="score-label">Before</span><strong>${formatMetric(baseMetric, metricName)}</strong></div>
           <span class="score-arrow">&rarr;</span>
-          <div class="score-col"><span class="score-label">Winner</span><strong class="score-after">${formatMetric(candMetric, metricName)}</strong></div>
-          <div class="score-delta">${formatDelta(baseMetric, candMetric, metricName, direction)}</div>
+          <div class="score-col"><span class="score-label">After</span><strong class="score-after">${formatMetric(candMetric, metricName)}</strong></div>
+          <div class="score-delta">${formatDelta(baseMetric, candMetric, metricName)}</div>
         </div>
         <p class="verdict-note"></p>
       `;
@@ -1590,13 +1696,12 @@
         dlBtn.href = shareDlUrl;
         dlBtn.className = "btn primary";
         dlBtn.textContent = res.checkpoint_id
-          ? `Download Trained LoRA .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "adapter"})`
+          ? `Download Trained Weights .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "LoRA"})`
           : `Download Verified ${res.download_filename || "winner.py"}`;
         actions.appendChild(dlBtn);
         card.appendChild(actions);
       }
 
-      // Metric Curve
       const curveCard = document.createElement("div");
       curveCard.className = "curve-card";
       const curveWrap = document.createElement("div");
@@ -1606,12 +1711,11 @@
         card.appendChild(curveCard);
       }
 
-      // Artifact or LoRA snippet
       if (res.checkpoint_id) {
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = "Load Trained LoRA Adapter";
+        h3.textContent = "Load Trained Model (Python PEFT)";
         const pre = document.createElement("pre");
         pre.className = "code-box";
         pre.textContent = loraSnippetText(res.base_model || data.base_model || "Qwen/Qwen2.5-0.5B-Instruct", res.download_filename || `${res.checkpoint_id}.zip`);
@@ -1634,7 +1738,7 @@
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = "Baseline → Winner Diff";
+        h3.textContent = "Before → After Diff";
         const pre = document.createElement("pre");
         pre.className = "diff-box";
         renderDiff(pre, diffText);
@@ -1646,7 +1750,7 @@
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = "Unseen Holdout Cases Fixed";
+        h3.textContent = "Unseen Cases Fixed";
         const wrap = document.createElement("div");
         wrap.className = "case-cards";
         renderCaseCards(wrap, res.fixed_cases);
@@ -1654,12 +1758,12 @@
         card.appendChild(blk);
       }
     } catch (err) {
-      card.innerHTML = `<p class="error-text">${err.message || "Shared experiment not found."}</p>`;
+      card.innerHTML = `<p class="error-text">${err.message || "Shared proof not found."}</p>`;
     }
   }
 
   // -------------------------------------------------------------------------
-  // Session & Initialization
+  // Session & Event Wiring
   // -------------------------------------------------------------------------
 
   async function refreshSession() {
@@ -1672,7 +1776,7 @@
     } catch (err) {
       if (err.status === 401) {
         setApiKey("");
-        showBanner("Saved API key was invalid or revoked. Click Launch to create a fresh free workspace.", "warn");
+        showBanner("Saved API key was invalid. Click Start to create a fresh free workspace.", "warn");
       }
     }
   }
@@ -1681,65 +1785,66 @@
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
-
-    document.querySelectorAll(".loop-card").forEach((btn) => {
-      btn.addEventListener("click", () => selectLoop(btn.dataset.loop, { resetStarter: true }));
+    document.querySelectorAll("#goal-cards .loop-card").forEach((btn) => {
+      btn.addEventListener("click", () => selectGoal(btn.dataset.goal));
+    });
+    document.querySelectorAll(".switch-btn").forEach((btn) => {
+      btn.addEventListener("click", () => loadSpecialistStarter(btn.dataset.spMode));
     });
 
-    $("prompt-mode-toggle").addEventListener("click", () => {
-      selectLoop(state.activeLoop === "prompt" ? "autoresearch" : "prompt", { resetStarter: true });
+    $("add-example-btn").addEventListener("click", () => {
+      addExampleRow("", "");
+      state.customExamplesDirty = true;
     });
-    $("back-to-gpu-btn").addEventListener("click", () => selectLoop("autoresearch", { resetStarter: true }));
-    $("reset-starter-btn").addEventListener("click", () => loadLoopStarter(state.activeLoop, { force: true }));
+    $("reset-examples-btn").addEventListener("click", () => loadSpecialistStarter(state.specialistMode));
 
-    document.querySelectorAll("#prompt-mode-bar .chip[data-preset]").forEach((btn) => {
+    document.querySelectorAll("#panel-prompt .chip[data-preset]").forEach((btn) => {
       btn.addEventListener("click", () => loadPromptPreset(btn.dataset.preset));
     });
     $("blank-prompt-btn").addEventListener("click", () => {
       $("prompt-input").value = "";
-      $("goal-input").value = "";
+      $("prompt-goal").value = "";
       state.autoDraftOnRun = true;
       $("cases-badge").textContent = "Auto";
       $("cases-badge").className = "inline-badge auto";
-      $("cases-hint").textContent = "Fresh train & holdout tests will be drafted automatically on Run.";
+      $("cases-hint").textContent = "Fresh unseen tests will be generated automatically when you click Start.";
     });
     $("prompt-input").addEventListener("input", () => {
-      if (state.activeLoop === "prompt") {
-        state.autoDraftOnRun = true;
-        $("cases-badge").textContent = "Auto";
-        $("cases-badge").className = "inline-badge auto";
-        $("cases-hint").textContent = "Edited prompt — fresh tests will be drafted automatically on Run.";
-      }
+      state.autoDraftOnRun = true;
+      $("cases-badge").textContent = "Auto";
+      $("cases-badge").className = "inline-badge auto";
+      $("cases-hint").textContent = "Edited prompt — fresh unseen tests will be generated automatically on Start.";
     });
 
     $("gpu-tier-select").addEventListener("change", updateCostEstimate);
     $("dl-trials").addEventListener("input", updateCostEstimate);
-    $("train-input").addEventListener("input", updateDatasetSummary);
-    $("holdout-input").addEventListener("input", updateDatasetSummary);
-
     $("launch-form").addEventListener("submit", submitLaunch);
+
+    $("playground-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = $("playground-input").value.trim();
+      if (val) runPlaygroundPredict(val);
+    });
 
     $("draft-btn").addEventListener("click", async () => {
       const status = $("draft-status");
-      status.textContent = "Drafting test cases...";
+      status.textContent = "Creating test cases...";
       try {
         await ensureApiKey();
         const drafted = await api("/v1/draft-tests", {
           method: "POST",
           body: {
             prompt: $("prompt-input").value.trim(),
-            goal: $("goal-input").value.trim() || "Improve accuracy on edge cases",
+            goal: $("prompt-goal").value.trim() || "Improve accuracy",
             objective: $("objective-select").value,
           },
         });
-        const trList = (drafted.task && drafted.task.train) || drafted.train || [];
         const hoList = (drafted.task && drafted.task.holdout) || drafted.holdout || [];
-        $("train-input").value = JSON.stringify(trList, null, 2);
         $("holdout-input").value = JSON.stringify(hoList, null, 2);
         state.promptScoring = drafted.scoring || {};
         state.autoDraftOnRun = false;
         updateUsageUI(drafted.usage);
-        status.textContent = `Drafted ${trList.length} train + ${hoList.length} holdout cases.`;
+        status.textContent = `Drafted ${hoList.length} unseen test cases.`;
       } catch (err) {
         status.textContent = err.message;
       }
@@ -1748,8 +1853,7 @@
     $("cancel-btn").addEventListener("click", async () => {
       if (!state.activeJob) return;
       try {
-        const res = await api(`/v1/jobs/${state.activeJob.id}/cancel`, { method: "POST" });
-        renderJob(res);
+        renderJob(await api(`/v1/jobs/${state.activeJob.id}/cancel`, { method: "POST" }));
       } catch (err) {
         showBanner(err.message, "warn");
       }
@@ -1771,7 +1875,6 @@
       setTimeout(() => { $("copy-share-btn").textContent = "Share Proof Link"; }, 1600);
     });
 
-    $("nudge-connect-btn").addEventListener("click", () => switchTab("connect"));
     $("balance-pill").addEventListener("click", () => switchTab("runs"));
     $("evo-badge").addEventListener("click", () => {
       switchTab("runs");
@@ -1852,17 +1955,17 @@
     const params = new URLSearchParams(window.location.search);
     const billingStatus = params.get("billing");
     if (billingStatus === "success") {
-      showBanner("Payment complete! Your GPU & API credits are ready.", "ok");
+      showBanner("Payment complete! Your compute credits are ready.", "ok");
       switchTab("runs");
     } else if (billingStatus === "cancelled") {
-      showBanner("Stripe Checkout was cancelled — no charge was made.", "warn");
+      showBanner("Checkout was cancelled — no charge was made.", "warn");
     }
 
     try {
       const info = await api("/public/info", { auth: false });
       state.publicInfo = info;
       populateCatalog(info);
-      selectLoop("autoresearch", { resetStarter: true });
+      selectGoal("specialist");
       renderSnippets();
     } catch (err) {
       showBanner(err.message || "Could not load server catalog.", "warn");

@@ -983,6 +983,66 @@ def _impl_meta_propose(payload: dict) -> dict:
             shutil.rmtree(tmp_to_clean, ignore_errors=True)
 
 
+_INFER_CACHE: dict[tuple[str, str], tuple[object, object, Path]] = {}
+
+
+def _get_cached_lora(base_model: str, checkpoint_id: str):
+    key = (base_model, checkpoint_id)
+    if key in _INFER_CACHE:
+        model, tokenizer, _ = _INFER_CACHE[key]
+        return model, tokenizer
+    if len(_INFER_CACHE) >= 2:
+        old_key = next(iter(_INFER_CACHE))
+        _, _, old_tmp = _INFER_CACHE.pop(old_key)
+        shutil.rmtree(old_tmp, ignore_errors=True)
+    model, tokenizer, tmp_dir = _load_saved_lora(base_model, checkpoint_id, is_trainable=False)
+    _INFER_CACHE[key] = (model, tokenizer, tmp_dir)
+    return model, tokenizer
+
+
+def _impl_predict_lora(payload: dict) -> dict:
+    """Hosted inference on any trained LoRA checkpoint — optionally returning Base vs Trained side-by-side."""
+    import torch
+
+    t0 = time.perf_counter()
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    base_model = str(payload.get("base_model") or DEFAULT_BASE_MODEL)
+    ckpt = str(payload.get("checkpoint_id") or "")
+    system_prompt = str(payload.get("system_prompt") or "Follow the user's instructions accurately.")[:4000]
+    user_input = str(payload.get("input") or "").strip()[:4000]
+    compare_baseline = bool(payload.get("compare_baseline", True))
+    max_new_tokens = max(8, min(256, int(payload.get("max_new_tokens", 96))))
+
+    if base_model not in ALLOWED_BASE_MODELS:
+        return {"ok": False, "error": f"Unsupported base_model: {base_model}", "gpu_seconds": round(time.perf_counter() - t0, 3), "gpu_name": gpu_name}
+    if not re.fullmatch(r"ckpt_[a-f0-9]{16,32}", ckpt):
+        return {"ok": False, "error": "Invalid checkpoint_id.", "gpu_seconds": round(time.perf_counter() - t0, 3), "gpu_name": gpu_name}
+    if not user_input:
+        return {"ok": False, "error": "Provide a non-empty input message.", "gpu_seconds": round(time.perf_counter() - t0, 3), "gpu_name": gpu_name}
+
+    try:
+        model, tokenizer = _get_cached_lora(base_model, ckpt)
+    except FileNotFoundError as exc:
+        return {"ok": False, "error": str(exc), "gpu_seconds": round(time.perf_counter() - t0, 3), "gpu_name": gpu_name}
+
+    prompt = _format_chat(tokenizer, system_prompt, user_input)
+    trained_output = _generate_batch(model, tokenizer, [prompt], max_new_tokens=max_new_tokens, do_sample=False)[0]
+    baseline_output: str | None = None
+    if compare_baseline:
+        with model.disable_adapter():
+            baseline_output = _generate_batch(model, tokenizer, [prompt], max_new_tokens=max_new_tokens, do_sample=False)[0]
+
+    return {
+        "ok": True,
+        "base_model": base_model,
+        "checkpoint_id": ckpt,
+        "trained_output": trained_output,
+        "baseline_output": baseline_output,
+        "gpu_seconds": round(time.perf_counter() - t0, 3),
+        "gpu_name": gpu_name,
+    }
+
+
 def _dispatch_gpu_task(kind: str, payload: dict) -> dict:
     if kind == "autoresearch":
         return _impl_autoresearch(payload)
@@ -996,6 +1056,8 @@ def _dispatch_gpu_task(kind: str, payload: dict) -> dict:
         return _impl_meta_evolve(payload)
     if kind == "meta-propose":
         return _impl_meta_propose(payload)
+    if kind == "predict-lora":
+        return _impl_predict_lora(payload)
     return {"ok": False, "error": f"Unknown GPU loop kind: {kind}"}
 
 
@@ -1055,12 +1117,12 @@ def web_app():
 
     @api.get("/health")
     def health():
-        return {"status": "ready", "gpus": list(GPU_TIERS), "loops": ["autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft", "meta-evolve", "meta-propose"]}
+        return {"status": "ready", "gpus": list(GPU_TIERS), "loops": ["autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft", "meta-evolve", "meta-propose", "predict-lora"]}
 
     @api.post("/run/{kind}")
     def run_loop(kind: str, payload: dict = Body(...), authorization: str | None = Header(default=None)):
         require_auth(authorization)
-        if kind not in ("autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft", "meta-evolve", "meta-propose"):
+        if kind not in ("autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft", "meta-evolve", "meta-propose", "predict-lora"):
             raise HTTPException(status_code=404, detail=f"Unknown loop kind: {kind}")
         gpu = str(payload.get("gpu") or "L4").upper()
         if gpu not in _RUNNERS:

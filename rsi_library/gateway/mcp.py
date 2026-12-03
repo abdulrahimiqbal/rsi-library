@@ -193,6 +193,24 @@ TOOLS = [
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "predict_model",
+        "title": "Run live hosted inference on a trained LoRA model or winning prompt",
+        "description": (
+            "Test or call any trained LoRA specialist model (from rlvr-grpo / selfplay-sft) or upgraded prompt directly on RSI Library's hosted endpoint. "
+            "Returns both baseline (before training) and trained (after training) outputs side-by-side."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string"},
+                "job_id": {"type": "string", "description": "Job ID of a succeeded LoRA or prompt run."},
+                "input": {"type": "string", "description": "New unseen input text to test."},
+                "compare_baseline": {"type": "boolean", "default": True},
+            },
+            "required": ["job_id", "input"],
+        },
+    },
 ]
 
 INSTRUCTIONS = (

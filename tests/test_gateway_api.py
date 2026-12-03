@@ -345,7 +345,7 @@ class GatewayHTTP(unittest.TestCase):
         init = mcp_call("initialize", {"protocolVersion": "2025-11-25"})
         self.assertEqual(init["serverInfo"]["name"], "rsi-library")
         tools = [t["name"] for t in mcp_call("tools/list")["tools"]]
-        self.assertEqual(tools, ["get_catalog", "create_free_key", "launch_dl_loop", "draft_tests", "optimize_prompt", "get_run", "buy_credits", "get_evolution"])
+        self.assertEqual(tools, ["get_catalog", "create_free_key", "launch_dl_loop", "draft_tests", "optimize_prompt", "get_run", "buy_credits", "get_evolution", "predict_model"])
 
         # 1. Create free key from chat
         created = json.loads(mcp_call("tools/call", {"name": "create_free_key", "arguments": {"name": "Chat user"}})["content"][0]["text"])

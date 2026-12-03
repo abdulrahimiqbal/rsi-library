@@ -153,6 +153,16 @@ class FakeModalServer(ThreadingHTTPServer):
                         "gpu_seconds": 18.0,
                         "gpu_name": f"NVIDIA {gpu}",
                     }
+                elif kind == "predict-lora":
+                    out = {
+                        "ok": True,
+                        "base_model": payload["base_model"],
+                        "checkpoint_id": payload["checkpoint_id"],
+                        "trained_output": "T1-IAM",
+                        "baseline_output": "I cannot determine your internal code." if payload.get("compare_baseline", True) else None,
+                        "gpu_seconds": 2.0,
+                        "gpu_name": f"NVIDIA {gpu}",
+                    }
                 else:
                     out = {"ok": False, "error": "unknown"}
 
@@ -343,6 +353,24 @@ class DeepLearningGatewayEndToEndTest(unittest.TestCase):
         self.assertEqual(sp_done["state"], "succeeded")
         self.assertTrue(sp_done["result"]["accepted"])
         self.assertAlmostEqual(sp_done["result"]["candidate_metric"], 1.0, places=3)
+        self.assertIn("/v1/models/", sp_done["predict_url"])
+
+        # 4. Call hosted inference directly via REST /v1/models/<id>/predict AND via MCP predict_model!
+        p_code, pred = self._json(f"/v1/models/{sp_q['id']}/predict", token=self.key, payload={
+            "input": "I cannot sign in to view my invoice!", "compare_baseline": True,
+        })
+        self.assertEqual(p_code, 200)
+        self.assertEqual(pred["kind"], "lora")
+        self.assertEqual(pred["trained_output"], "T1-IAM")
+        self.assertIn("cannot", pred["baseline_output"].lower())
+        self.assertGreater(pred["billed_microusd"], 0)
+
+        _, mcp_pred = self._json("/mcp", token=self.key, payload={
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "predict_model", "arguments": {"job_id": sp_q["id"], "input": "Locked out after paying"}},
+        })
+        pred_payload = json.loads(mcp_pred["result"]["content"][0]["text"])
+        self.assertEqual(pred_payload["trained_output"], "T1-IAM")
 
     def test_credit_gate_blocks_insufficient_balance_for_gpu(self):
         with self.assertRaises(HTTPError) as ctx:
