@@ -30,6 +30,7 @@ class FakeModalServer(ThreadingHTTPServer):
         self.calls: list[dict] = []
         self.ar_count = 0
         self.ke_count = 0
+        self.meta_scores: list[tuple[float, float]] = [(0.0, 0.875), (0.875, 0.75)]
         self.artifacts: dict[str, bytes] = {
             "ckpt_0123456789abcdef01234567": b"PK\x03\x04fake-lora-zip-bytes",
         }
@@ -134,6 +135,22 @@ class FakeModalServer(ThreadingHTTPServer):
                         "checkpoint_id": "ckpt_0123456789abcdef01234567",
                         "artifact_bytes": len(self.server.artifacts["ckpt_0123456789abcdef01234567"]),
                         "gpu_seconds": 12.0,
+                        "gpu_name": f"NVIDIA {gpu}",
+                    }
+                elif kind == "meta-evolve":
+                    b_sc, c_sc = self.server.meta_scores.pop(0) if self.server.meta_scores else (0.5, 0.75)
+                    out = {
+                        "ok": True,
+                        "base_model": payload["base_model"],
+                        "baseline_scores": [b_sc] * 8,
+                        "candidate_scores": [c_sc] * 8,
+                        "baseline_score": b_sc,
+                        "candidate_score": c_sc,
+                        "epoch_losses": [3.8, 1.1, 0.12],
+                        "fixed_cases": [{"input": "x", "expected": "y", "baseline_output": "?", "candidate_output": "y"}] if c_sc > b_sc else [],
+                        "checkpoint_id": "ckpt_0123456789abcdef01234567",
+                        "artifact_bytes": len(self.server.artifacts["ckpt_0123456789abcdef01234567"]),
+                        "gpu_seconds": 18.0,
                         "gpu_name": f"NVIDIA {gpu}",
                     }
                 else:
@@ -336,6 +353,66 @@ class DeepLearningGatewayEndToEndTest(unittest.TestCase):
             self.assertEqual(err.code, 402)
             err_body = json.loads(err.read())
             self.assertIn("Insufficient credits", err_body["error"])
+
+    def test_platform_meta_rsi_playbooks_opt_out_and_generation_promotion_gate(self):
+        # 1. Public evolution starts at Gen 1 with seeded L4 playbooks
+        code, evo0 = self._json("/public/evolution")
+        self.assertEqual(code, 200)
+        self.assertEqual(evo0["active_generation"], 1)
+        self.assertGreaterEqual(evo0["strategies_count"], 4)
+        self.assertGreaterEqual(evo0["traps_count"], 2)
+
+        # 2. Private opt-out run (allow_platform_learning=False) must NOT record trajectories
+        _, optout_q = self._json("/v1/optimize", token=self.key, payload={
+            "loop": "kernel-evolve", "gpu": "L4", "max_trials": 1, "allow_platform_learning": False,
+        })
+        worker = Worker(Store(self.db_path), self.adapters, self.models, modal_client=self.modal_client)
+        self.assertTrue(worker.once())
+        _, optout_done = self._json(f"/v1/jobs/{optout_q['id']}", token=self.key)
+        self.assertFalse(optout_done["result"]["meta_learning"]["learned"])
+        self.assertEqual(self._json("/public/evolution")[1]["total_trajectories"], 0)
+
+        # 3. Opt-in verified run reinforces Playbook Bank + records anonymized trajectory + updates bandits
+        _, learn_q = self._json("/v1/optimize", token=self.key, payload={
+            "loop": "autoresearch", "gpu": "L4", "max_trials": 1, "allow_platform_learning": True,
+        })
+        self.assertTrue(worker.once())
+        _, learn_done = self._json(f"/v1/jobs/{learn_q['id']}", token=self.key)
+        ml = learn_done["result"]["meta_learning"]
+        self.assertTrue(ml["learned"])
+        self.assertTrue(ml["trajectory_saved"])
+        self.assertGreaterEqual(len(ml["accelerated_by"]), 1)
+        self.assertGreaterEqual(len(ml["promoted_strategies"]), 1)
+
+        _, evo1 = self._json("/public/evolution")
+        self.assertEqual(evo1["total_trajectories"], 1)
+        self.assertEqual(evo1["pending_trajectories"], 1)
+        self.assertGreaterEqual(len(evo1["bandit_leaders"]), 1)
+
+        # 4. Trigger Meta-RSI evolution (Gen 1 -> Gen 2): 0.0 -> 0.875 passes promotion gate!
+        ev_code, ev_out = self._json("/v1/operator/evolve", token=self.key, payload={"gpu": "L4", "force": True})
+        self.assertEqual(ev_code, 200)
+        self.assertTrue(ev_out["promoted"])
+        self.assertEqual(ev_out["generation"]["generation"], 2)
+        self.assertEqual(ev_out["generation"]["status"], "active")
+        self.assertAlmostEqual(ev_out["generation"]["benchmark_candidate"], 0.875, places=3)
+
+        # 5. Next evolution (0.875 -> 0.75) MUST be rejected by promotion gate, keeping Gen 2 active!
+        ev_code2, ev_out2 = self._json("/v1/operator/evolve", token=self.key, payload={"gpu": "L4", "force": True})
+        self.assertEqual(ev_code2, 200)
+        self.assertFalse(ev_out2["promoted"])
+        self.assertEqual(ev_out2["generation"]["generation"], 3)
+        self.assertEqual(ev_out2["generation"]["status"], "rejected")
+
+        # 6. Verify MCP get_evolution reflects Gen 2 still active & pending trajectories consumed
+        _, mcp_evo = self._json("/mcp", payload={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_evolution", "arguments": {}},
+        })
+        evo_final = json.loads(mcp_evo["result"]["content"][0]["text"])
+        self.assertEqual(evo_final["active_generation"], 2)
+        self.assertEqual(evo_final["pending_trajectories"], 0)
+        self.assertAlmostEqual(evo_final["active_benchmark_score"], 0.875, places=3)
 
 
 if __name__ == "__main__":

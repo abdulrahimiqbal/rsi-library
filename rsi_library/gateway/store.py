@@ -133,6 +133,66 @@ CREATE TABLE IF NOT EXISTS workers (
     id TEXT PRIMARY KEY,
     last_seen REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS playbooks (
+    id TEXT PRIMARY KEY,
+    loop TEXT NOT NULL,
+    gpu_tier TEXT NOT NULL DEFAULT 'ANY',
+    kind TEXT NOT NULL CHECK (kind IN ('strategy', 'trap')),
+    signature TEXT NOT NULL DEFAULT 'general',
+    title TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    hyperparams TEXT NOT NULL DEFAULT '{}',
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    total_gain REAL NOT NULL DEFAULT 0.0,
+    total_gpu_seconds REAL NOT NULL DEFAULT 0.0,
+    origin TEXT NOT NULL DEFAULT 'verified_run',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (loop, kind, signature, title)
+);
+CREATE INDEX IF NOT EXISTS playbooks_lookup ON playbooks (loop, kind, wins DESC);
+CREATE TABLE IF NOT EXISTS meta_trajectories (
+    id TEXT PRIMARY KEY,
+    loop TEXT NOT NULL,
+    gpu_tier TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    input_context TEXT NOT NULL,
+    winning_action TEXT NOT NULL,
+    rejected_action TEXT,
+    normalized_gain REAL NOT NULL,
+    gpu_seconds REAL NOT NULL DEFAULT 0.0,
+    used_in_generation INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS meta_traj_pending ON meta_trajectories (used_in_generation, created_at DESC);
+CREATE TABLE IF NOT EXISTS hyperparam_bandits (
+    arm_id TEXT PRIMARY KEY,
+    loop TEXT NOT NULL,
+    gpu_tier TEXT NOT NULL,
+    arm_type TEXT NOT NULL CHECK (arm_type IN ('hyperparams', 'proposer')),
+    arm_payload TEXT NOT NULL,
+    trials INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    total_gain REAL NOT NULL DEFAULT 0.0,
+    total_gain_per_dollar REAL NOT NULL DEFAULT 0.0,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hyperparam_bandits_loop ON hyperparam_bandits (loop, arm_type, gpu_tier);
+CREATE TABLE IF NOT EXISTS platform_generations (
+    generation INTEGER PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('active', 'superseded', 'rejected')),
+    base_model TEXT NOT NULL,
+    proposer_checkpoint_id TEXT,
+    trajectories_trained INTEGER NOT NULL DEFAULT 0,
+    benchmark_baseline REAL NOT NULL DEFAULT 0.0,
+    benchmark_candidate REAL NOT NULL DEFAULT 0.0,
+    benchmark_details TEXT NOT NULL DEFAULT '{}',
+    gpu_name TEXT,
+    gpu_seconds REAL NOT NULL DEFAULT 0.0,
+    notes TEXT,
+    created_at REAL NOT NULL
+);
 """
 
 _JOB_USAGE_SQL = """
@@ -988,3 +1048,332 @@ class Store:
         except BaseException:
             destination.unlink()
             raise
+
+    # ------------------------------------------------------------------
+    # Platform Meta-RSI: Playbooks, Trajectories, Bandits & Generations
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _playbook_view(row: sqlite3.Row) -> dict:
+        wins = int(row["wins"])
+        losses = int(row["losses"])
+        total = wins + losses
+        return {
+            "id": row["id"],
+            "loop": row["loop"],
+            "gpu_tier": row["gpu_tier"],
+            "kind": row["kind"],
+            "signature": row["signature"],
+            "title": row["title"],
+            "pattern": row["pattern"],
+            "hyperparams": json.loads(row["hyperparams"] or "{}"),
+            "wins": wins,
+            "losses": losses,
+            "win_rate": round(wins / total, 4) if total > 0 else 0.5,
+            "avg_gain": round(float(row["total_gain"]) / max(1, wins), 4) if wins > 0 else 0.0,
+            "avg_gpu_seconds": round(float(row["total_gpu_seconds"]) / max(1, total), 2) if total > 0 else 0.0,
+            "origin": row["origin"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def upsert_playbook(
+        self,
+        *,
+        loop: str,
+        kind: str,
+        signature: str,
+        title: str,
+        pattern: str,
+        gpu_tier: str = "ANY",
+        hyperparams: dict | None = None,
+        won: bool = True,
+        gain: float = 0.0,
+        gpu_seconds: float = 0.0,
+        origin: str = "verified_run",
+    ) -> dict:
+        now = self._now()
+        pb_id = _id("pbk")
+        clean_title = title.strip()[:160]
+        clean_pattern = pattern.strip()[:1500]
+        hp_json = _json(hyperparams or {})
+        inc_w = 1 if won else 0
+        inc_l = 0 if won else 1
+        with self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT id FROM playbooks WHERE loop = ? AND kind = ? AND signature = ? AND title = ?",
+                (loop, kind, signature, clean_title),
+            ).fetchone()
+            if existing is None:
+                connection.execute(
+                    """INSERT INTO playbooks
+                       (id, loop, gpu_tier, kind, signature, title, pattern, hyperparams, wins, losses,
+                        total_gain, total_gpu_seconds, origin, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        pb_id, loop, gpu_tier, kind, signature, clean_title, clean_pattern, hp_json,
+                        inc_w, inc_l, float(gain), float(gpu_seconds), origin, now, now,
+                    ),
+                )
+                target_id = pb_id
+            else:
+                target_id = existing["id"]
+                connection.execute(
+                    """UPDATE playbooks
+                       SET wins = wins + ?, losses = losses + ?, total_gain = total_gain + ?,
+                           total_gpu_seconds = total_gpu_seconds + ?, pattern = ?, hyperparams = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (inc_w, inc_l, float(gain), float(gpu_seconds), clean_pattern, hp_json, now, target_id),
+                )
+            row = connection.execute("SELECT * FROM playbooks WHERE id = ?", (target_id,)).fetchone()
+            return self._playbook_view(row)
+
+    def record_playbook_feedback(self, playbook_ids: list[str], *, won: bool, gain: float = 0.0, gpu_seconds: float = 0.0) -> None:
+        if not playbook_ids:
+            return
+        now = self._now()
+        inc_w = 1 if won else 0
+        inc_l = 0 if won else 1
+        with self._transaction() as connection:
+            for pb_id in playbook_ids:
+                connection.execute(
+                    """UPDATE playbooks
+                       SET wins = wins + ?, losses = losses + ?, total_gain = total_gain + ?,
+                           total_gpu_seconds = total_gpu_seconds + ?, updated_at = ?
+                       WHERE id = ?""",
+                    (inc_w, inc_l, float(gain if won else 0.0), float(gpu_seconds), now, pb_id),
+                )
+
+    def list_playbooks(self, *, loop: str | None = None, kind: str | None = None, limit: int = 50) -> list[dict]:
+        clauses, params = [], []
+        if loop:
+            clauses.append("loop = ?")
+            params.append(loop)
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(max(1, min(200, int(limit))))
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM playbooks {where} ORDER BY wins DESC, total_gain DESC, updated_at DESC LIMIT ?",
+                params,
+            )
+            return [self._playbook_view(row) for row in rows]
+
+    def add_meta_trajectory(
+        self,
+        *,
+        loop: str,
+        gpu_tier: str,
+        signature: str,
+        input_context: str,
+        winning_action: str,
+        rejected_action: str | None = None,
+        normalized_gain: float = 0.0,
+        gpu_seconds: float = 0.0,
+    ) -> str:
+        traj_id = _id("trj")
+        now = self._now()
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO meta_trajectories
+                   (id, loop, gpu_tier, signature, input_context, winning_action, rejected_action,
+                    normalized_gain, gpu_seconds, used_in_generation, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                (
+                    traj_id, loop, gpu_tier, signature, input_context[:3000], winning_action[:3000],
+                    rejected_action[:2000] if rejected_action else None, float(normalized_gain), float(gpu_seconds), now,
+                ),
+            )
+        return traj_id
+
+    def pending_meta_trajectories(self, limit: int = 64) -> list[dict]:
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT * FROM meta_trajectories WHERE used_in_generation = 0 ORDER BY normalized_gain DESC, created_at DESC LIMIT ?",
+                (max(1, min(200, int(limit))),),
+            )
+            return [dict(row) for row in rows]
+
+    def all_meta_trajectories(self, limit: int = 64) -> list[dict]:
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT * FROM meta_trajectories ORDER BY normalized_gain DESC, created_at DESC LIMIT ?",
+                (max(1, min(200, int(limit))),),
+            )
+            return [dict(row) for row in rows]
+
+    def mark_trajectories_used(self, trajectory_ids: list[str], generation: int) -> None:
+        if not trajectory_ids:
+            return
+        with self._transaction() as connection:
+            for tid in trajectory_ids:
+                connection.execute(
+                    "UPDATE meta_trajectories SET used_in_generation = ? WHERE id = ?",
+                    (int(generation), tid),
+                )
+
+    def update_bandit_arm(
+        self,
+        *,
+        arm_id: str,
+        loop: str,
+        gpu_tier: str,
+        arm_type: str,
+        arm_payload: dict,
+        won: bool,
+        gain: float,
+        gain_per_dollar: float,
+    ) -> dict:
+        now = self._now()
+        payload_json = _json(arm_payload)
+        inc_w = 1 if won else 0
+        with self._transaction() as connection:
+            connection.execute(
+                """INSERT INTO hyperparam_bandits
+                   (arm_id, loop, gpu_tier, arm_type, arm_payload, trials, wins, total_gain, total_gain_per_dollar, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+                   ON CONFLICT(arm_id) DO UPDATE SET
+                     trials = trials + 1,
+                     wins = wins + excluded.wins,
+                     total_gain = total_gain + excluded.total_gain,
+                     total_gain_per_dollar = total_gain_per_dollar + excluded.total_gain_per_dollar,
+                     arm_payload = excluded.arm_payload,
+                     updated_at = excluded.updated_at""",
+                (arm_id, loop, gpu_tier, arm_type, payload_json, inc_w, float(gain), float(gain_per_dollar), now),
+            )
+            row = connection.execute("SELECT * FROM hyperparam_bandits WHERE arm_id = ?", (arm_id,)).fetchone()
+            return self._bandit_view(row)
+
+    @staticmethod
+    def _bandit_view(row: sqlite3.Row) -> dict:
+        trials = int(row["trials"])
+        wins = int(row["wins"])
+        return {
+            "arm_id": row["arm_id"],
+            "loop": row["loop"],
+            "gpu_tier": row["gpu_tier"],
+            "arm_type": row["arm_type"],
+            "arm_payload": json.loads(row["arm_payload"] or "{}"),
+            "trials": trials,
+            "wins": wins,
+            "win_rate": round(wins / trials, 4) if trials > 0 else 0.5,
+            "avg_gain": round(float(row["total_gain"]) / max(1, trials), 4),
+            "avg_gain_per_dollar": round(float(row["total_gain_per_dollar"]) / max(1, trials), 2),
+            "updated_at": row["updated_at"],
+        }
+
+    def list_bandit_arms(self, *, loop: str | None = None, arm_type: str | None = None, gpu_tier: str | None = None) -> list[dict]:
+        clauses, params = [], []
+        if loop:
+            clauses.append("loop = ?")
+            params.append(loop)
+        if arm_type:
+            clauses.append("arm_type = ?")
+            params.append(arm_type)
+        if gpu_tier:
+            clauses.append("(gpu_tier = ? OR gpu_tier = 'ANY')")
+            params.append(gpu_tier)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM hyperparam_bandits {where} ORDER BY wins DESC, total_gain DESC LIMIT 60",
+                params,
+            )
+            return [self._bandit_view(row) for row in rows]
+
+    @staticmethod
+    def _generation_view(row: sqlite3.Row) -> dict:
+        return {
+            "generation": int(row["generation"]),
+            "status": row["status"],
+            "base_model": row["base_model"],
+            "proposer_checkpoint_id": row["proposer_checkpoint_id"],
+            "trajectories_trained": int(row["trajectories_trained"]),
+            "benchmark_baseline": float(row["benchmark_baseline"]),
+            "benchmark_candidate": float(row["benchmark_candidate"]),
+            "benchmark_details": json.loads(row["benchmark_details"] or "{}"),
+            "gpu_name": row["gpu_name"],
+            "gpu_seconds": float(row["gpu_seconds"]),
+            "notes": row["notes"],
+            "created_at": row["created_at"],
+        }
+
+    def active_generation(self) -> dict | None:
+        with self._transaction(write=False) as connection:
+            row = connection.execute(
+                "SELECT * FROM platform_generations WHERE status = 'active' ORDER BY generation DESC LIMIT 1"
+            ).fetchone()
+            return self._generation_view(row) if row is not None else None
+
+    def list_generations(self, limit: int = 20) -> list[dict]:
+        with self._transaction(write=False) as connection:
+            rows = connection.execute(
+                "SELECT * FROM platform_generations ORDER BY generation DESC LIMIT ?",
+                (max(1, min(100, int(limit))),),
+            )
+            return [self._generation_view(row) for row in rows]
+
+    def record_platform_generation(
+        self,
+        *,
+        status: str,
+        base_model: str,
+        proposer_checkpoint_id: str | None,
+        trajectories_trained: int,
+        benchmark_baseline: float,
+        benchmark_candidate: float,
+        benchmark_details: dict | None = None,
+        gpu_name: str | None = None,
+        gpu_seconds: float = 0.0,
+        notes: str = "",
+    ) -> dict:
+        now = self._now()
+        with self._transaction() as connection:
+            max_row = connection.execute("SELECT COALESCE(MAX(generation), 0) AS g FROM platform_generations").fetchone()
+            next_gen = int(max_row["g"]) + 1
+            if status == "active":
+                connection.execute("UPDATE platform_generations SET status = 'superseded' WHERE status = 'active'")
+            connection.execute(
+                """INSERT INTO platform_generations
+                   (generation, status, base_model, proposer_checkpoint_id, trajectories_trained,
+                    benchmark_baseline, benchmark_candidate, benchmark_details, gpu_name, gpu_seconds, notes, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    next_gen, status, base_model, proposer_checkpoint_id, int(trajectories_trained),
+                    float(benchmark_baseline), float(benchmark_candidate), _json(benchmark_details or {}),
+                    gpu_name, float(gpu_seconds), notes[:1000], now,
+                ),
+            )
+            row = connection.execute("SELECT * FROM platform_generations WHERE generation = ?", (next_gen,)).fetchone()
+            return self._generation_view(row)
+
+    def meta_stats(self) -> dict:
+        with self._transaction(write=False) as connection:
+            traj = connection.execute(
+                """SELECT COUNT(*) AS total,
+                          SUM(CASE WHEN used_in_generation = 0 THEN 1 ELSE 0 END) AS pending,
+                          COALESCE(SUM(gpu_seconds), 0.0) AS gpu_seconds
+                   FROM meta_trajectories"""
+            ).fetchone()
+            pb = connection.execute(
+                """SELECT SUM(CASE WHEN kind = 'strategy' THEN 1 ELSE 0 END) AS strategies,
+                          SUM(CASE WHEN kind = 'trap' THEN 1 ELSE 0 END) AS traps,
+                          COALESCE(SUM(CASE WHEN kind = 'strategy' THEN wins ELSE 0 END), 0) AS total_wins
+                   FROM playbooks"""
+            ).fetchone()
+            jobs_ok = connection.execute("SELECT COUNT(*) AS c FROM jobs WHERE state = 'succeeded'").fetchone()
+        active = self.active_generation()
+        return {
+            "active_generation": active["generation"] if active else 1,
+            "active_proposer_checkpoint_id": active["proposer_checkpoint_id"] if active else None,
+            "active_benchmark_score": active["benchmark_candidate"] if active else 0.0,
+            "total_trajectories": int(traj["total"] or 0),
+            "pending_trajectories": int(traj["pending"] or 0),
+            "gpu_seconds_learned": round(float(traj["gpu_seconds"] or 0.0), 1),
+            "strategies_count": int(pb["strategies"] or 0),
+            "traps_count": int(pb["traps"] or 0),
+            "total_playbook_wins": int(pb["total_wins"] or 0),
+            "succeeded_jobs": int(jobs_ok["c"] or 0),
+        }

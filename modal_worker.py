@@ -779,6 +779,210 @@ def _impl_selfplay_sft(payload: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Platform Meta-RSI: Self-Training RSI Library's Own Proposer LoRA on GPU
+# ---------------------------------------------------------------------------
+
+META_PROPOSER_SYSTEM_PROMPT = (
+    "You are RSI Library's self-improving Deep-Learning Meta-Proposer. "
+    "Given a GPU loop, hardware tier, task signature, and observed bottleneck, "
+    "output ONLY valid JSON with the optimal RSI strategy code and hyperparameters."
+)
+
+# Locked, unseen 8-task Deep-Learning Meta-Benchmark covering all 4 GPU loops.
+# NEVER included in meta-training pairs — used solely to gate Gen v(k) -> v(k+1) promotion.
+LOCKED_META_BENCHMARK = [
+    {
+        "input": "LOOP=autoresearch GPU=L4 SIG=transformer-lm ISSUE=SGD(lr=0.05) stalls at val_loss 2.18 with post-norm ReLU. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "OPT_ADAMW_COSINE", "lr": 0.004, "norm_first": true}',
+    },
+    {
+        "input": "LOOP=autoresearch GPU=A100 SIG=transformer-lm ISSUE=Embedding table duplicates lm_head weights and batch 16 underutilizes tensor cores. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "ARCH_TIE_BATCH64", "lr": 0.004, "norm_first": true}',
+    },
+    {
+        "input": "LOOP=kernel-evolve GPU=L4 SIG=rmsnorm-silu ISSUE=Unfused RMSNorm + SiLU triggers 4 HBM round-trips at 1.4ms latency. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "TRITON_FUSED_ROW", "fp32_accum": true, "num_warps": 8}',
+    },
+    {
+        "input": "LOOP=kernel-evolve GPU=T4 SIG=elementwise-kernel ISSUE=Half-precision sum-of-squares overflows and fails torch.allclose verification. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "TRITON_FP32_ACCUM", "fp32_accum": true, "num_warps": 4}',
+    },
+    {
+        "input": "LOOP=rlvr-grpo GPU=L4 SIG=lora-json ISSUE=GRPO step 5 diverges with exploding loss from unclipped negative advantages. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "GRPO_CLIPPED_ADV", "lr": 0.0005, "neg_adv_cap": -0.25}',
+    },
+    {
+        "input": "LOOP=rlvr-grpo GPU=A10G SIG=lora-json ISSUE=All 4 sampled rollouts score 0.0 on unseen internal JSON schema causing zero variance. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "GRPO_HYBRID_RFT", "lr": 0.0005, "neg_adv_cap": -0.25}',
+    },
+    {
+        "input": "LOOP=selfplay-sft GPU=L4 SIG=lora-classify ISSUE=Sequential class-ordered 1-sample SGD collapses predictions onto the final label. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "SFT_SHUFFLE_MINIBATCH", "lr": 0.0004, "batch_size": 4}',
+    },
+    {
+        "input": "LOOP=selfplay-sft GPU=L4 SIG=lora-classify ISSUE=Round-1 LoRA confuses login lockouts mentioning invoice words with billing tickets. Choose optimal strategy code and JSON config.",
+        "expected": '{"strategy": "SFT_HARD_DISAMBIG", "lr": 0.0004, "batch_size": 4}',
+    },
+]
+
+
+def _load_saved_lora(base_model: str, checkpoint_id: str, *, is_trainable: bool = False):
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    volume.reload()
+    zip_path = Path(ARTIFACTS_DIR) / f"{checkpoint_id}.zip"
+    if not zip_path.is_file():
+        raise FileNotFoundError(f"Checkpoint {checkpoint_id} not found on Modal Volume.")
+    tmp_dir = Path(tempfile.mkdtemp(prefix="rsi_load_ckpt_"))
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        zf.extractall(tmp_dir)
+    tokenizer = AutoTokenizer.from_pretrained(tmp_dir)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"
+    dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16
+    base = AutoModelForCausalLM.from_pretrained(base_model, torch_dtype=dtype, device_map="auto", cache_dir=HF_CACHE_DIR)
+    model = PeftModel.from_pretrained(base, tmp_dir, is_trainable=is_trainable)
+    return model, tokenizer, tmp_dir
+
+
+def _impl_meta_evolve(payload: dict) -> dict:
+    """Fine-tune RSI Library's own Proposer LoRA on verified trajectories & gate on locked benchmark."""
+    import torch
+
+    t0 = time.perf_counter()
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    base_model = payload.get("base_model") or DEFAULT_BASE_MODEL
+    prior_ckpt = payload.get("prior_checkpoint_id")
+    train_pairs = list(payload.get("train_pairs") or [])
+    if not train_pairs:
+        return {"ok": False, "error": "meta-evolve requires verified train_pairs.", "gpu_seconds": round(time.perf_counter() - t0, 3), "gpu_name": gpu_name}
+
+    cfg = dict(payload.get("config") or {})
+    epochs = max(1, min(12, int(cfg.get("epochs", 6))))
+    lr = float(cfg.get("lr", 4e-4))
+    lora_r = int(cfg.get("lora_r", 16))
+    max_new_tokens = 64
+
+    tmp_to_clean: Path | None = None
+    try:
+        if prior_ckpt and re.fullmatch(r"ckpt_[a-f0-9]{16,32}", str(prior_ckpt)):
+            model, tokenizer, tmp_to_clean = _load_saved_lora(base_model, str(prior_ckpt), is_trainable=True)
+            base_scores, base_outputs = _eval_split(
+                model, tokenizer, LOCKED_META_BENCHMARK, META_PROPOSER_SYSTEM_PROMPT,
+                "json", {"fields": ["strategy"]}, max_new_tokens,
+            )
+        else:
+            model, tokenizer = _load_qwen_lora(base_model, lora_r=lora_r, lora_alpha=lora_r * 2)
+            with model.disable_adapter():
+                base_scores, base_outputs = _eval_split(
+                    model, tokenizer, LOCKED_META_BENCHMARK, META_PROPOSER_SYSTEM_PROMPT,
+                    "json", {"fields": ["strategy"]}, max_new_tokens,
+                )
+
+        optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
+        encoded_pairs = []
+        for pair in train_pairs:
+            p_ids = tokenizer(_format_chat(tokenizer, META_PROPOSER_SYSTEM_PROMPT, pair["input"]), add_special_tokens=False)["input_ids"]
+            t_ids = tokenizer(str(pair["target"]) + tokenizer.eos_token, add_special_tokens=False)["input_ids"][: max_new_tokens + 2]
+            if p_ids and t_ids:
+                encoded_pairs.append((p_ids, t_ids))
+
+        model.train()
+        batch_size = min(4, max(1, len(encoded_pairs)))
+        epoch_losses: list[float] = []
+        for ep in range(epochs):
+            order = list(range(len(encoded_pairs)))
+            random.Random(101 + ep).shuffle(order)
+            total_loss = 0.0
+            for start in range(0, len(order), batch_size):
+                batch_idx = order[start : start + batch_size]
+                optimizer.zero_grad()
+                for idx in batch_idx:
+                    p_ids, t_ids = encoded_pairs[idx]
+                    full_ids = torch.tensor([p_ids + t_ids], dtype=torch.long, device=model.device)
+                    labels = full_ids.clone()
+                    labels[:, : len(p_ids)] = -100
+                    out = model(input_ids=full_ids, labels=labels)
+                    (out.loss / len(batch_idx)).backward()
+                    total_loss += float(out.loss.detach().cpu())
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+            epoch_losses.append(round(total_loss / max(1, len(encoded_pairs)), 5))
+
+        cand_scores, cand_outputs = _eval_split(
+            model, tokenizer, LOCKED_META_BENCHMARK, META_PROPOSER_SYSTEM_PROMPT,
+            "json", {"fields": ["strategy"]}, max_new_tokens,
+        )
+        base_mean = sum(base_scores) / len(base_scores)
+        cand_mean = sum(cand_scores) / len(cand_scores)
+        checkpoint_id = "ckpt_" + secrets.token_hex(12)
+        artifact_bytes = _save_lora_checkpoint(model, tokenizer, checkpoint_id, {
+            "loop": "meta-evolve",
+            "base_model": base_model,
+            "prior_checkpoint_id": prior_ckpt,
+            "train_pairs_count": len(train_pairs),
+            "benchmark_baseline": base_mean,
+            "benchmark_candidate": cand_mean,
+        })
+        fixed = []
+        for row, bs, cs, bo, co in zip(LOCKED_META_BENCHMARK, base_scores, cand_scores, base_outputs, cand_outputs):
+            if cs > bs + 1e-9:
+                fixed.append({
+                    "input": row["input"][:200], "expected": row["expected"][:140],
+                    "baseline_output": bo[:140], "candidate_output": co[:140],
+                })
+        return {
+            "ok": True,
+            "base_model": base_model,
+            "baseline_scores": base_scores,
+            "candidate_scores": cand_scores,
+            "baseline_score": round(base_mean, 4),
+            "candidate_score": round(cand_mean, 4),
+            "epoch_losses": epoch_losses,
+            "fixed_cases": fixed,
+            "checkpoint_id": checkpoint_id,
+            "artifact_bytes": artifact_bytes,
+            "gpu_seconds": round(time.perf_counter() - t0, 3),
+            "gpu_name": gpu_name,
+        }
+    finally:
+        if tmp_to_clean is not None:
+            shutil.rmtree(tmp_to_clean, ignore_errors=True)
+
+
+def _impl_meta_propose(payload: dict) -> dict:
+    """Query the live self-trained `rsi-proposer-vN` LoRA weights on Modal GPU."""
+    import torch
+
+    t0 = time.perf_counter()
+    gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    base_model = payload.get("base_model") or DEFAULT_BASE_MODEL
+    ckpt = str(payload.get("checkpoint_id") or "")
+    prompt_text = str(payload.get("prompt") or "")
+    if not re.fullmatch(r"ckpt_[a-f0-9]{16,32}", ckpt) or not prompt_text:
+        return {"ok": False, "error": "meta-propose requires valid checkpoint_id and prompt.", "gpu_seconds": round(time.perf_counter() - t0, 3), "gpu_name": gpu_name}
+
+    tmp_to_clean: Path | None = None
+    try:
+        model, tokenizer, tmp_to_clean = _load_saved_lora(base_model, ckpt, is_trainable=False)
+        formatted = _format_chat(tokenizer, META_PROPOSER_SYSTEM_PROMPT, prompt_text)
+        reply = _generate_batch(model, tokenizer, [formatted], max_new_tokens=96, do_sample=False)[0]
+        return {
+            "ok": True,
+            "reply": reply,
+            "checkpoint_id": ckpt,
+            "gpu_seconds": round(time.perf_counter() - t0, 3),
+            "gpu_name": gpu_name,
+        }
+    finally:
+        if tmp_to_clean is not None:
+            shutil.rmtree(tmp_to_clean, ignore_errors=True)
+
+
 def _dispatch_gpu_task(kind: str, payload: dict) -> dict:
     if kind == "autoresearch":
         return _impl_autoresearch(payload)
@@ -788,6 +992,10 @@ def _dispatch_gpu_task(kind: str, payload: dict) -> dict:
         return _impl_rlvr_grpo(payload)
     if kind == "selfplay-sft":
         return _impl_selfplay_sft(payload)
+    if kind == "meta-evolve":
+        return _impl_meta_evolve(payload)
+    if kind == "meta-propose":
+        return _impl_meta_propose(payload)
     return {"ok": False, "error": f"Unknown GPU loop kind: {kind}"}
 
 
@@ -847,12 +1055,12 @@ def web_app():
 
     @api.get("/health")
     def health():
-        return {"status": "ready", "gpus": list(GPU_TIERS), "loops": ["autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft"]}
+        return {"status": "ready", "gpus": list(GPU_TIERS), "loops": ["autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft", "meta-evolve", "meta-propose"]}
 
     @api.post("/run/{kind}")
     def run_loop(kind: str, payload: dict = Body(...), authorization: str | None = Header(default=None)):
         require_auth(authorization)
-        if kind not in ("autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft"):
+        if kind not in ("autoresearch", "kernel-evolve", "rlvr-grpo", "selfplay-sft", "meta-evolve", "meta-propose"):
             raise HTTPException(status_code=404, detail=f"Unknown loop kind: {kind}")
         gpu = str(payload.get("gpu") or "L4").upper()
         if gpu not in _RUNNERS:

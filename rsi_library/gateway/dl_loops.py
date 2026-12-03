@@ -403,6 +403,7 @@ def validate_dl_request(payload: object) -> dict:
         "target_score": target_score,
         "goal": goal,
         "seed": int(payload.get("seed", 42)),
+        "allow_platform_learning": bool(payload.get("allow_platform_learning", True)),
         "budget": {
             "max_calls": 200,
             "max_cost_microusd": int(round(budget_usd * 1_000_000)),
@@ -477,20 +478,26 @@ def execute_dl_loop(
     check: Callable[[], None],
     progress: ProgressFn,
     is_demo_proposer: bool = False,
+    meta_guidance: dict | None = None,
 ) -> dict:
     loop = request["loop"]
+    guidance_text = str((meta_guidance or {}).get("guidance_prompt") or "").strip()
     if loop == "autoresearch":
-        return _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer)
+        return _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
     if loop == "kernel-evolve":
-        return _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer)
+        return _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
     if loop == "rlvr-grpo":
-        return _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer)
+        return _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
     if loop == "selfplay-sft":
-        return _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer)
+        return _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
     raise MethodError(f"Unsupported deep-learning loop: {loop}")
 
 
-def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer) -> dict:
+def _with_guidance(sys_prompt: str, guidance_text: str) -> str:
+    return f"{sys_prompt}\n\n{guidance_text}" if guidance_text else sys_prompt
+
+
+def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
     baseline_code = request["code"]
     max_trials = request["max_trials"]
     target = request.get("target_score")
@@ -556,7 +563,7 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
                     "best_code": best_code,
                 }, ensure_ascii=False)
                 hypothesis, cand_code = _extract_code_response(propose([
-                    {"role": "system", "content": sys_prompt},
+                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
                     {"role": "user", "content": user_msg},
                 ]))
         except Exception as exc:
@@ -616,7 +623,7 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
     }
 
 
-def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer) -> dict:
+def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
     ref_code = request["reference_code"]
     base_cand = request["candidate_code"]
     max_trials = request["max_trials"]
@@ -688,7 +695,7 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
                     "history": [{"id": t["id"], "status": t["status"], "speedup": t.get("speedup"), "error": t.get("error")} for t in trials[-5:]],
                 }, ensure_ascii=False)
                 hypothesis, cand_code = _extract_code_response(propose([
-                    {"role": "system", "content": sys_prompt},
+                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
                     {"role": "user", "content": user_msg},
                 ]))
         except Exception as exc:
@@ -754,7 +761,7 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
     }
 
 
-def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer) -> dict:
+def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
     max_trials = request["max_trials"]
     target = request.get("target_score")
     gpu_seconds_total = 0.0
@@ -781,7 +788,7 @@ def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer
                 "Return valid JSON only."
             )
             reply = propose([
-                {"role": "system", "content": sys_prompt},
+                {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
                 {"role": "user", "content": json.dumps({"best_score": best_score, "trials": trials[-4:]})},
             ])
             parsed = _json_object(reply) or {}
@@ -859,7 +866,7 @@ def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer
     }
 
 
-def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer) -> dict:
+def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
     max_trials = request["max_trials"]
     target = request.get("target_score")
     gpu_seconds_total = 0.0
@@ -894,7 +901,7 @@ def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_propo
                     '(never copy holdout). Return JSON only: {"hypothesis": "...", "pairs": [{"input": "...", "target": "..."}]}'
                 )
                 reply = propose([
-                    {"role": "system", "content": sys_prompt},
+                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
                     {"role": "user", "content": json.dumps({
                         "system_prompt": request["system_prompt"],
                         "existing_pairs": train_pairs[:12],

@@ -219,6 +219,7 @@
     if (name === "runs") {
       loadBilling();
       loadRuns();
+      loadEvolution();
     }
     if (name === "connect") renderSnippets();
   }
@@ -389,6 +390,14 @@
     modeBadge.hidden = false;
     modeBadge.textContent = info.mode === "demo" ? "Built-in Proposer" : "Live LLM Proposer";
     modeBadge.className = `pill ${info.mode === "demo" ? "demo" : "live"}`;
+
+    if (info.evolution) {
+      const evo = info.evolution;
+      const evoBadge = $("evo-badge");
+      evoBadge.hidden = false;
+      const benchPct = evo.active_benchmark_score > 0 ? ` · ${Math.round(evo.active_benchmark_score * 100)}% Meta-Bench` : ` · ${evo.strategies_count || 0} Playbooks`;
+      evoBadge.textContent = `Engine Gen v${evo.active_generation || 1}${benchPct}`;
+    }
 
     updateCostEstimate();
   }
@@ -986,6 +995,49 @@
     const regressed = res.regressed_cases || [];
     $("regressed-block").hidden = regressed.length === 0;
     if (regressed.length) renderCaseCards($("regressed-list"), regressed);
+
+    // Platform Recursive Self-Improvement attribution
+    const ml = res.meta_learning;
+    const mlBlock = $("meta-learning-block");
+    const mlCard = $("meta-learning-card");
+    if (ml && typeof ml === "object") {
+      mlBlock.hidden = false;
+      mlCard.innerHTML = "";
+      const top = document.createElement("div");
+      top.className = "label-row";
+      const heading = document.createElement("strong");
+      heading.className = "small-heading";
+      heading.textContent = `Engine Gen v${ml.active_generation || 1}`;
+      const tag = document.createElement("span");
+      tag.className = `pill ${ml.learned ? "live" : ""}`;
+      tag.textContent = ml.learned
+        ? `Queue: ${ml.pending_trajectories || 0}/${ml.auto_evolve_every || 10} for Gen v${(ml.active_generation || 1) + 1}`
+        : "Private opt-out";
+      top.append(heading, tag);
+      mlCard.appendChild(top);
+
+      if (Array.isArray(ml.accelerated_by) && ml.accelerated_by.length) {
+        const p = document.createElement("p");
+        p.className = "small-text muted";
+        const names = ml.accelerated_by.map((x) => `${x.title} (${Math.round((x.win_rate || 0) * 100)}% win)`).join(" · ");
+        p.textContent = `Accelerated by Playbooks: ${names}`;
+        mlCard.appendChild(p);
+      }
+      if (Array.isArray(ml.promoted_strategies) && ml.promoted_strategies.length) {
+        const p = document.createElement("p");
+        p.className = "small-text";
+        p.textContent = `Reinforced in Playbook Bank: ${ml.promoted_strategies.map((x) => x.title).join(", ")}${ml.trajectory_saved ? " (+1 anonymized trajectory added for Meta-LoRA training)" : ""}`;
+        mlCard.appendChild(p);
+      }
+      if (Array.isArray(ml.traps_recorded) && ml.traps_recorded.length) {
+        const p = document.createElement("p");
+        p.className = "small-text muted";
+        p.textContent = `Failure traps logged so future runs avoid them: ${ml.traps_recorded.join(", ")}`;
+        mlCard.appendChild(p);
+      }
+    } else {
+      mlBlock.hidden = true;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1090,6 +1142,7 @@
           budget_usd: Number($("dl-budget").value || 2.0),
           goal,
           seed: Number($("dl-seed").value || 42),
+          allow_platform_learning: $("allow-learning-toggle").checked,
           proposer_model: $("proposer-model-select").value || undefined,
         };
         if (targetScore !== null) payload.target_score = targetScore;
@@ -1284,6 +1337,109 @@
       }
     } catch (err) {
       $("billing-message").textContent = err.message;
+    }
+  }
+
+  async function loadEvolution() {
+    try {
+      const evo = await api("/public/evolution", { auth: false });
+      $("evo-gen").textContent = `Gen v${evo.active_generation || 1}`;
+      $("evo-bench").textContent = evo.active_benchmark_score > 0
+        ? `${Math.round(evo.active_benchmark_score * 100)}%`
+        : "Baseline";
+      $("evo-playbooks").textContent = String(evo.strategies_count || 0);
+      $("evo-queue").textContent = `${evo.pending_trajectories || 0} / ${evo.auto_evolve_every || 10}`;
+
+      const badge = $("evo-badge");
+      badge.hidden = false;
+      const benchPct = evo.active_benchmark_score > 0
+        ? ` · ${Math.round(evo.active_benchmark_score * 100)}% Meta-Bench`
+        : ` · ${evo.strategies_count || 0} Playbooks`;
+      badge.textContent = `Engine Gen v${evo.active_generation || 1}${benchPct}`;
+
+      const pbList = $("evo-playbooks-list");
+      pbList.innerHTML = "";
+      for (const pb of (evo.top_playbooks || []).slice(0, 6)) {
+        const row = document.createElement("div");
+        row.className = "history-row";
+        const main = document.createElement("div");
+        main.className = "run-row-main";
+        const meta = document.createElement("div");
+        meta.className = "run-row-meta";
+        const loopPill = document.createElement("span");
+        loopPill.className = "pill gpu";
+        loopPill.textContent = loopLabel(pb.loop);
+        const title = document.createElement("strong");
+        title.className = "small-text";
+        title.textContent = pb.title;
+        meta.append(loopPill, title);
+        const desc = document.createElement("span");
+        desc.className = "muted small-text";
+        desc.textContent = pb.pattern.slice(0, 150);
+        main.append(meta, desc);
+
+        const stat = document.createElement("span");
+        stat.className = "pill live mono";
+        stat.textContent = `${Math.round((pb.win_rate || 0) * 100)}% (${pb.wins}W/${pb.losses}L)`;
+        row.append(main, stat);
+        pbList.appendChild(row);
+      }
+
+      const genList = $("evo-generations-list");
+      genList.innerHTML = "";
+      for (const g of evo.generations || []) {
+        const row = document.createElement("div");
+        row.className = "history-row";
+        const main = document.createElement("div");
+        main.className = "run-row-main";
+        const meta = document.createElement("div");
+        meta.className = "run-row-meta";
+        const title = document.createElement("strong");
+        title.className = "mono small-text";
+        title.textContent = `Gen v${g.generation}`;
+        const st = document.createElement("span");
+        st.className = `pill ${g.status === "active" ? "live" : g.status === "rejected" ? "err" : ""}`;
+        st.textContent = g.status;
+        meta.append(title, st);
+        if (g.proposer_checkpoint_id) {
+          const ck = document.createElement("span");
+          ck.className = "pill gpu mono";
+          ck.textContent = g.proposer_checkpoint_id.slice(0, 16);
+          meta.appendChild(ck);
+        }
+        const notes = document.createElement("span");
+        notes.className = "muted small-text";
+        notes.textContent = g.notes || "";
+        main.append(meta, notes);
+
+        const score = document.createElement("span");
+        score.className = "mono small-text";
+        score.textContent = g.benchmark_candidate > 0
+          ? `${Math.round(g.benchmark_baseline * 100)}% → ${Math.round(g.benchmark_candidate * 100)}%`
+          : "seed";
+        row.append(main, score);
+        genList.appendChild(row);
+      }
+
+      const trapsList = $("evo-traps-list");
+      trapsList.innerHTML = "";
+      for (const tr of (evo.top_traps || []).slice(0, 4)) {
+        const row = document.createElement("div");
+        row.className = "history-row";
+        const main = document.createElement("div");
+        main.className = "run-row-main";
+        const title = document.createElement("strong");
+        title.className = "small-text";
+        title.textContent = `${loopLabel(tr.loop)}: ${tr.title}`;
+        const desc = document.createElement("span");
+        desc.className = "muted small-text";
+        desc.textContent = tr.pattern.slice(0, 150);
+        main.append(title, desc);
+        row.appendChild(main);
+        trapsList.appendChild(row);
+      }
+    } catch {
+      // Non-fatal public telemetry fetch
     }
   }
 
@@ -1617,7 +1773,12 @@
 
     $("nudge-connect-btn").addEventListener("click", () => switchTab("connect"));
     $("balance-pill").addEventListener("click", () => switchTab("runs"));
+    $("evo-badge").addEventListener("click", () => {
+      switchTab("runs");
+      $("platform-evolution-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
     $("refresh-runs-btn").addEventListener("click", loadRuns);
+    $("refresh-evo-btn").addEventListener("click", loadEvolution);
 
     $("connect-toggle-btn").addEventListener("click", () => {
       $("connect-bar").hidden = !$("connect-bar").hidden;

@@ -184,6 +184,15 @@ TOOLS = [
             "required": ["pack"],
         },
     },
+    {
+        "name": "get_evolution",
+        "title": "Inspect RSI Library's live platform self-improvement telemetry",
+        "description": (
+            "View RSI Library's current Engine Generation (Gen v1 -> v2 -> ...), locked unseen GPU Meta-Benchmark scores, "
+            "top verified GPU Playbook strategies with live win rates, recorded failure traps, and empirical bandit leaders."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 INSTRUCTIONS = (
@@ -223,6 +232,7 @@ Tools:
 5. `optimize_prompt` — Run a fast no-GPU prompt optimization loop.
 6. `get_run` — Poll live progress, metric curve, code/prompt diff, `share_url`, and `download_url`.
 7. `buy_credits` — Generate a Stripe Checkout top-up link ({packs}).
+8. `get_evolution` — Inspect RSI Library's own recursive self-improvement generation, Meta-Benchmark curve, and Playbook Bank (`GET {base}/public/evolution`).
 
 ## Or call the REST API directly
 

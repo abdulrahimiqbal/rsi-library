@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 
+from . import meta_rsi
 from .dl_loops import execute_dl_loop
 from .methods import verify_candidate
 from .modal_client import ModalClient, ModalError
@@ -19,6 +20,7 @@ from .store import BudgetExceeded, Cancelled, LeaseLost, Store, StoreError
 log = logging.getLogger(__name__)
 _LEASE_SECONDS = 60
 _LIVE_CONCURRENCY = 6
+_EVOLVE_LOCK = threading.Lock()
 
 
 class Worker:
@@ -78,15 +80,25 @@ class Worker:
                 return
 
         try:
+            meta_ctx = meta_rsi.prepare_run(self.store, request, seed=request.get("seed"))
             if request.get("kind") == "dl":
-                result = self._run_dl(job_id, lease, request, route, deadline, check, progress)
+                result = self._run_dl(job_id, lease, request, route, deadline, check, progress, meta_ctx=meta_ctx)
             else:
                 result = self._run_prompt(job_id, lease, request, route, deadline, check, progress)
             if not isinstance(result, dict):
                 raise ValueError("The optimizer did not return a result object.")
             check()
-            self.store.finish(job_id, lease, result={**result, "routing": route})
-            log.info("Job finished %s", job_id)
+            job_snapshot = self.store.get(job["workspace_id"], job_id) or {}
+            meta_summary = meta_rsi.absorb_run(self.store, request, result, job_snapshot.get("usage"), meta_ctx)
+            final_result = {**result, "routing": route, "meta_learning": meta_summary}
+            self.store.finish(job_id, lease, result=final_result)
+            log.info("Job finished %s (gen=%s, learned=%s)", job_id, meta_summary.get("active_generation"), meta_summary.get("learned"))
+            if (
+                meta_summary.get("learned")
+                and self.modal_client.enabled
+                and int(meta_summary.get("pending_trajectories") or 0) >= meta_rsi.AUTO_EVOLVE_EVERY
+            ):
+                self._maybe_trigger_auto_evolve()
         except LeaseLost:
             log.warning("Lost lease for job %s", job_id)
         except Cancelled:
@@ -101,8 +113,24 @@ class Worker:
             done.set()
             watch.join()
 
+    def _maybe_trigger_auto_evolve(self) -> None:
+        if not _EVOLVE_LOCK.acquire(blocking=False):
+            return
+
+        def _bg_evolve() -> None:
+            try:
+                out = meta_rsi.evolve_platform(self.store, self.modal_client, gpu="L4", force=False)
+                log.info("Background Meta-RSI evolution finished: promoted=%s", out.get("promoted"))
+            except Exception as exc:
+                log.warning("Background Meta-RSI evolution skipped (%s): %s", type(exc).__name__, exc)
+            finally:
+                _EVOLVE_LOCK.release()
+
+        threading.Thread(target=_bg_evolve, daemon=True, name="rsi-meta-evolve").start()
+
     def _run_dl(
         self, job_id: str, lease: str, request: dict, route: dict, deadline: float, check, progress,
+        *, meta_ctx: dict | None = None,
     ) -> dict:
         if not self.modal_client.enabled:
             raise ModalError("Modal GPU worker is not configured on this gateway.")
@@ -156,6 +184,7 @@ class Worker:
             check=check,
             progress=progress,
             is_demo_proposer=proposer_model.demo,
+            meta_guidance=meta_ctx,
         )
 
     def _run_prompt(

@@ -21,6 +21,7 @@
           <span>RSI <strong>Library</strong></span>
         </a>
         <span id="gpu-badge" class="pill" hidden></span>
+        <button id="evo-badge" type="button" class="pill evo-pill" hidden title="View RSI Library's live recursive self-improvement metrics"></button>
         <span id="mode-badge" class="pill" hidden></span>
       </div>
 
@@ -357,6 +358,11 @@
                     <textarea id="holdout-input" rows="5" spellcheck="false"></textarea>
                   </div>
                 </div>
+
+                <label class="toggle-inline mt-6">
+                  <input id="allow-learning-toggle" type="checkbox" checked>
+                  <span>Contribute anonymized verified telemetry to RSI Library's Playbook Bank (never stores raw datasets; opt out anytime)</span>
+                </label>
               </div>
             </details>
           </form>
@@ -488,6 +494,11 @@
                 <div id="regressed-block" class="result-block" hidden>
                   <h3>Regressions caught</h3>
                   <div id="regressed-list" class="case-cards"></div>
+                </div>
+
+                <div id="meta-learning-block" class="result-block" hidden>
+                  <h3>Platform Self-Improvement</h3>
+                  <div id="meta-learning-card" class="subcard meta-card"></div>
                 </div>
 
                 <div class="chat-nudge">
@@ -641,6 +652,49 @@
             <p id="billing-message" class="hint" role="status"></p>
           </div>
 
+          <div id="platform-evolution-card" class="card full-span evo-section">
+            <div class="label-row">
+              <div>
+                <p class="eyebrow">Recursive Platform Engine</p>
+                <h2>How RSI Library Improves With Every GPU Run</h2>
+              </div>
+              <button id="refresh-evo-btn" type="button" class="btn ghost small">Refresh</button>
+            </div>
+            <p class="muted small-text mt-6">Every opt-in verified GPU run updates our Thompson-Sampling Playbook Bank, hyperparam bandits, and anonymized trajectory pool. Every batch trains a new <code>rsi-proposer</code> LoRA on Modal GPU — promoted only when it beats the current champion on a locked unseen 8-task GPU Meta-Benchmark.</p>
+
+            <div class="metrics-row four-col mt-12">
+              <div class="metric-card">
+                <span class="metric-label">Active Engine</span>
+                <strong id="evo-gen">Gen v1</strong>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Locked Meta-Bench</span>
+                <strong id="evo-bench">&mdash;</strong>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Verified Playbooks</span>
+                <strong id="evo-playbooks">0</strong>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Next Gen Queue</span>
+                <strong id="evo-queue">0 / 10</strong>
+              </div>
+            </div>
+
+            <div class="evo-grid mt-14">
+              <div>
+                <h3 class="small-heading mb-6">Top Verified GPU Playbooks (Thompson-Ranked)</h3>
+                <div id="evo-playbooks-list" class="history-list"></div>
+              </div>
+              <div>
+                <h3 class="small-heading mb-6">Engine Generation History &amp; Traps Avoided</h3>
+                <div id="evo-generations-list" class="history-list"></div>
+                <h3 class="small-heading mt-12 mb-6">Verified Failure Traps Avoided</h3>
+                <div id="evo-traps-list" class="history-list"></div>
+              </div>
+            </div>
+          </div>
+
           <div class="card full-span">
             <div class="label-row">
               <h2>Your Experiment Runs</h2>
@@ -663,6 +717,7 @@
     <span>
       <a href="/llms.txt">llms.txt</a> &middot;
       <a href="/public/info">Catalog API</a> &middot;
+      <a href="/public/evolution">Evolution API</a> &middot;
       <a href="https://github.com/abdulrahimiqbal/rsi-library" target="_blank" rel="noopener">GitHub</a>
     </span>
   </footer>

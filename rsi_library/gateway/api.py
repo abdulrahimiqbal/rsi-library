@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from urllib.parse import parse_qs, urlsplit
 
-from . import mcp
+from . import mcp, meta_rsi
 from .billing import BillingError, StripeBilling, get_pack, parse_completed_checkout, public_packs
 from .dl_loops import BASE_LLM_MODELS, DL_LOOP_IDS, dl_catalog, validate_dl_request
 from .methods import draft_tests, evidence_policy, objectives as method_objectives, validate_request
@@ -181,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _cors_allowed(self) -> bool:
         path = urlsplit(self.path).path
-        return path in _GUIDE_PATHS or path in ("/mcp", "/public/info", "/v1/public/catalog", "/v1/signup") or path.startswith("/v1/share/")
+        return path in _GUIDE_PATHS or path in ("/mcp", "/public/info", "/public/evolution", "/v1/public/catalog", "/v1/signup") or path.startswith("/v1/share/")
 
     def _write(
         self, status: int, data: bytes, media_type: str, *, cache: str = "no-store", etag: str | None = None,
@@ -333,11 +333,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _public_catalog_payload(self) -> dict:
         base = self._base()
+        meta_rsi.ensure_seeded(self.server.store)
+        evo_stats = self.server.store.meta_stats()
         return {
             "mode": self.server.mode,
             "modal_enabled": self.server.modal_client.enabled,
             "stripe_enabled": self.server.billing.enabled,
             "free_trial_microusd": self.server.free_trial_microusd,
+            "evolution": {
+                **evo_stats,
+                "auto_evolve_every": meta_rsi.AUTO_EVOLVE_EVERY,
+                "evolution_url": f"{base}/public/evolution",
+            },
             "dl_loops": dl_catalog(),
             "gpu_tiers": public_gpu_tiers(self.server.modal_client.billing_multiplier),
             "base_llm_models": list(BASE_LLM_MODELS),
@@ -500,6 +507,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload["usage"] = store.usage(identity["workspace_id"])
             return payload
 
+        if name == "get_evolution":
+            return meta_rsi.public_evolution(store)
+
         if name == "create_free_key":
             if not self.server.signup_limit.allow(self._client()):
                 return {"_is_error": True, "error": "Too many signups from this network. Try again later."}
@@ -594,6 +604,9 @@ class Handler(BaseHTTPRequestHandler):
         if not write and path in ("/public/info", "/v1/public/catalog"):
             self._json(200, self._public_catalog_payload())
             return
+        if not write and path == "/public/evolution":
+            self._json(200, meta_rsi.public_evolution(store))
+            return
 
         if path == "/mcp":
             if not write:
@@ -687,6 +700,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(403, "Operator access requires the owner write key.")
                 return
             self._json(200, {"usage": store.site_usage()})
+            return
+
+        if path == "/v1/operator/evolve" and write:
+            if not self._operator(identity) or identity["role"] != "write":
+                self._error(403, "Operator access requires the owner write key.")
+                return
+            payload = self._body(_MAX_SIGNUP_BODY) if self.headers.get("Content-Length") else {}
+            try:
+                out = meta_rsi.evolve_platform(
+                    store,
+                    self.server.modal_client,
+                    gpu=str(payload.get("gpu") or "L4").upper(),
+                    base_model=str(payload.get("base_model") or meta_rsi.META_PROPOSER_BASE_MODEL),
+                    force=bool(payload.get("force", True)),
+                    epochs=max(1, min(12, int(payload.get("epochs", 6)))),
+                )
+            except RuntimeError as exc:
+                raise ModalError(str(exc)) from exc
+            self._json(200, out)
             return
 
         if not write and path == "/v1/catalog":

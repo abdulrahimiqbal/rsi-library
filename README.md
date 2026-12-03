@@ -13,6 +13,13 @@
 
 *(Plus fast no-GPU prompt/workflow optimization loops: `auto`, `oneshot-v1`, `reflect-v1`, `evolve-v1`, `self-revise-v1`.)*
 
+## Platform Recursive Self-Improvement (Gets Smarter With Usage)
+
+RSI Library improves itself across runs via a 3-tier verified Meta-RSI flywheel (`GET /public/evolution` & MCP `get_evolution`):
+1. **Verified Playbook Bank:** Distills anonymized winning strategies & GPU failure traps from opt-in verified runs (`allow_platform_learning: true`), ranked per `(loop, GPU tier, problem signature)` with Thompson Sampling.
+2. **Hyperparameter & Proposer Bandits:** Empirically tracks gain-per-dollar across hyperparameters and proposer models.
+3. **Self-Trained Proposer Weights (`rsi-proposer-vN`):** Every `RSI_AUTO_EVOLVE_EVERY` (default `5`) verified GPU trajectories, fine-tunes RSI Library's own open LoRA proposer on Modal GPU (`meta-evolve`) and promotes `Gen v(k) → v(k+1)` **only** if it strictly beats the active champion on a locked unseen 8-task GPU Meta-Benchmark.
+
 ## Connect from Claude, ChatGPT, Cursor, or Claude Code (MCP)
 
 Point any MCP client at `https://rsilibrary.xyz/mcp` (Streamable HTTP):

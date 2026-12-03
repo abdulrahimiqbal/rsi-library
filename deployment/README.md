@@ -46,7 +46,9 @@ Mount a persistent volume at `/data` (`RSI_DB=/data/gateway.db`), then set:
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `GET /public/info` | None | Public catalog: 4 DL loops, GPU tiers/pricing, base LoRA models, prompt optimizers, credit packs |
+| `GET /public/info` | None | Public catalog: 4 DL loops, GPU tiers/pricing, base LoRA models, prompt optimizers, credit packs, active Engine Generation |
+| `GET /public/evolution` | None | Live Platform Meta-RSI telemetry: Generation history, locked Meta-Benchmark curve, Thompson-ranked Playbook Bank, traps & bandits |
+| `POST /v1/operator/evolve` | Owner key | Trigger an on-demand Modal GPU `meta-evolve` self-upgrade cycle (`Gen v(k) → v(k+1)`) |
 | `POST /v1/signup` | None | Instant workspace + write API key + free trial credit |
 | `POST /mcp` | Optional Bearer / `api_key` | Streamable HTTP MCP server (7 tools including `launch_dl_loop`) |
 | `GET /llms.txt` | None | Concise agent integration guide |
