@@ -8,7 +8,7 @@
   const PROMPT_PRESETS = {
     router: {
       prompt: "Classify the support message as billing or account. Return only the label.",
-      goal: "Stop misrouting login/account issues that mention billing words like 'invoice' or 'billing page'.",
+      goal: "Stop misrouting login issues that mention billing words.",
       objective: "normalized",
       scoring: {},
       train: [
@@ -36,7 +36,7 @@
     },
     rubric: {
       prompt: "Write a helpful customer support reply to the incoming message.",
-      goal: "Keep replies under 45 words, give one concrete next step, and never use 'guarantee' or 'promise'.",
+      goal: "Keep replies under 45 words, give one next step, never say 'guarantee' or 'promise'.",
       objective: "rubric",
       scoring: {
         max_words: 45,
@@ -62,7 +62,7 @@
     },
     json: {
       prompt: "Classify the customer message into JSON with category (billing or account) and urgent (boolean).",
-      goal: "Return strict valid JSON with accurate category and urgent flags on every message.",
+      goal: "Return strict valid JSON with accurate category and urgent flags.",
       objective: "json",
       scoring: { fields: ["category", "urgent"] },
       train: [
@@ -82,42 +82,61 @@
     },
   };
 
-  const GOAL_META = {
-    specialist: {
-      cta: "Train My AI Free (Cloud GPU) →",
-      sub: "Uses your free $1.00 trial credit · Auto-selects NVIDIA L4 · ~35 seconds",
-      emptyTitle: "Watch your specialist AI go from 0% → 100%",
-      emptyDesc: "Click Start on the left. We spin up a dedicated cloud GPU, test the untrained baseline, run self-improvement rounds, and unlock a live test box so you can try your trained AI right here.",
-      how1: ["Measure baseline before training", "Tests how the base AI scores on unseen examples before changing anything."],
-      how2: ["Train, analyze mistakes & repeat", "Updates real neural weights on GPU, targets remaining errors, and keeps only verified wins."],
-      how3: ["Test live & use anywhere via API", "Type any brand-new message right here to compare Before vs After, or copy a 1-line hosted API."],
+  const MODEL_META = {
+    "selfplay-sft": {
+      title: "Specialist Classifier",
+      sub: "Demo examples loaded — press Run or edit rows.",
+      cta: "Run Free on Cloud GPU →",
+      launchSub: "Free $1.00 trial · NVIDIA L4 · ~30s",
+      emptyTitle: "0% → 100% in ~30 seconds",
+      emptyDesc: "Trains a custom LoRA model on GPU, then unlocks a live Before-vs-After playground.",
+      how1: ["Score baseline", "Tests the untrained model on unseen cases."],
+      how2: ["Self-play training", "Updates weights on GPU and practices on mistakes."],
+      how3: ["Test live & deploy", "Try new inputs here or copy your hosted API."],
     },
-    speedup: {
-      cta: "Speed Up Code Free (Cloud GPU) →",
-      sub: "Uses your free $1.00 trial credit · Real CUDA benchmarking · ~15 seconds",
-      emptyTitle: "Watch slow PyTorch code get up to 20x+ faster",
-      emptyDesc: "Click Start to benchmark the baseline function on an NVIDIA GPU, then watch AI synthesize fused Triton GPU kernels verified for exact numerical accuracy.",
-      how1: ["Benchmark original speed on GPU", "Measures real CUDA latency across multiple tensor shapes."],
-      how2: ["Rewrite into fused GPU kernels", "Every rewrite must pass strict numerical accuracy checks before speedup counts."],
-      how3: ["Download verified kernel.py", "Export the drop-in GPU kernel, code diff, and shareable proof link."],
+    "rlvr-grpo": {
+      title: "Structured JSON AI",
+      sub: "RL-trains real weights against a strict JSON schema verifier.",
+      cta: "Run RL Training Free →",
+      launchSub: "Free $1.00 trial · NVIDIA L4 · ~60s",
+      emptyTitle: "0% → 56%+ with real RLVR / GRPO",
+      emptyDesc: "Samples rollouts, scores JSON deterministically, updates LoRA weights, then test live.",
+      how1: ["Baseline JSON check", "Measures zero-shot schema accuracy."],
+      how2: ["GRPO policy updates", "Rewards valid JSON & correct fields on GPU."],
+      how3: ["Test live & deploy", "Compare Before vs After or call hosted API."],
     },
-    model: {
-      cta: "Auto-Improve Model Free (Cloud GPU) →",
-      sub: "Uses your free $1.00 trial credit · Real PyTorch training · ~30 seconds",
-      emptyTitle: "Watch an AI researcher cut model error by 95%+",
-      emptyDesc: "Click Start to train the starting neural network on an NVIDIA GPU, then watch RSI Library autonomously evolve its optimizer, architecture, and schedule until held-out error drops.",
-      how1: ["Train baseline model on GPU", "Records starting held-out validation error within a fixed time budget."],
-      how2: ["Autonomous ML research loop", "Proposes optimizer & architecture upgrades and keeps only verified error drops."],
-      how3: ["Download winning train.py", "Export the improved PyTorch training script, diff, and proof page."],
+    "kernel-evolve": {
+      title: "GPU Code Accelerator",
+      sub: "Demo PyTorch op loaded — press Run to fuse into Triton.",
+      cta: "Accelerate on Cloud GPU →",
+      launchSub: "Free $1.00 trial · NVIDIA L4 · ~15s",
+      emptyTitle: "Up to 23.8x faster GPU code",
+      emptyDesc: "Benchmarks baseline on CUDA, synthesizes Triton kernels, verifies exact accuracy.",
+      how1: ["CUDA baseline", "Measures original millisecond latency."],
+      how2: ["Fuse & verify", "Every Triton kernel must pass torch.allclose."],
+      how3: ["Export kernel.py", "Download verified code, diff & proof link."],
+    },
+    autoresearch: {
+      title: "Auto-Researcher",
+      sub: "Demo Mini Transformer loaded — press Run to evolve train.py.",
+      cta: "Start Auto-Research Free →",
+      launchSub: "Free $1.00 trial · NVIDIA L4 · ~30s",
+      emptyTitle: "Cut validation error by 95%+",
+      emptyDesc: "Trains baseline on GPU, then mutates optimizer, architecture & schedule automatically.",
+      how1: ["Train baseline", "Records starting held-out validation loss."],
+      how2: ["Evolve train.py", "Keeps only verified validation loss drops."],
+      how3: ["Export train.py", "Download winning script, diff & proof link."],
     },
     prompt: {
-      cta: "Upgrade My Prompt Free →",
-      sub: "Instant · No GPU needed · Verified on unseen test cases",
-      emptyTitle: "Turn a flaky prompt into a verified winner",
-      emptyDesc: "Click Start to measure your prompt on unseen cases, rewrite instructions from failures, and prove the new version actually wins — then test it live right here.",
-      how1: ["Score your current prompt", "Measures exact baseline accuracy on unseen test cases."],
-      how2: ["Rewrite from real mistakes", "Generates targeted revisions without peeking at the unseen test split."],
-      how3: ["Test live & copy winner", "Try new messages side-by-side and copy the proven prompt or hosted API."],
+      title: "Prompt Upgrader",
+      sub: "Instant no-GPU optimization verified on unseen tests.",
+      cta: "Upgrade Prompt Free →",
+      launchSub: "Instant · No GPU · Verified on unseen cases",
+      emptyTitle: "Proven prompt upgrades in seconds",
+      emptyDesc: "Rewrites instructions from mistakes, proves gain on unseen tests, then test live.",
+      how1: ["Test current prompt", "Measures starting accuracy on unseen cases."],
+      how2: ["Rewrite & verify", "Evolves phrasings without peeking at holdout."],
+      how3: ["Test live & copy", "Compare Before vs After right here."],
     },
   };
 
@@ -125,8 +144,7 @@
     apiKey: localStorage.getItem(KEY_STORAGE) || "",
     publicInfo: null,
     catalog: null,
-    activeGoal: "specialist",      // specialist | speedup | model | prompt
-    specialistMode: "selfplay-sft", // selfplay-sft (Simple Labels) | rlvr-grpo (Structured JSON)
+    activeModel: "selfplay-sft",
     activeCurlLoop: "selfplay-sft",
     activeJob: null,
     pollTimer: null,
@@ -135,13 +153,6 @@
     promptScoring: {},
     customExamplesDirty: false,
   };
-
-  function activeBackendLoop() {
-    if (state.activeGoal === "specialist") return state.specialistMode;
-    if (state.activeGoal === "speedup") return "kernel-evolve";
-    if (state.activeGoal === "model") return "autoresearch";
-    return "prompt";
-  }
 
   function usd(microusd) {
     const val = Number(microusd || 0) / 1_000_000;
@@ -163,7 +174,7 @@
     if (metricName === "val_loss") {
       if (base > 0) {
         const pctDrop = ((base - cand) / base) * 100;
-        return pctDrop >= 0 ? `-${pctDrop.toFixed(1)}% error` : `+${Math.abs(pctDrop).toFixed(1)}% error`;
+        return pctDrop >= 0 ? `-${pctDrop.toFixed(1)}% error` : `+${Math.abs(pctDrop).toFixed(1)}%`;
       }
       return `${(cand - base).toFixed(4)}`;
     }
@@ -173,14 +184,8 @@
   }
 
   function loopLabel(id) {
-    const map = {
-      autoresearch: "Auto-Improved Model",
-      "kernel-evolve": "20x Faster GPU Code",
-      "rlvr-grpo": "Specialist AI (JSON)",
-      "selfplay-sft": "Specialist AI",
-      prompt: "Upgraded Prompt",
-    };
-    return map[id] || id || "Experiment";
+    const m = MODEL_META[id];
+    return m ? m.title : id || "Run";
   }
 
   function showBanner(text, kind = "ok") {
@@ -230,11 +235,11 @@
 
     if (hasKey) {
       $("active-key-preview").textContent = `${state.apiKey.slice(0, 10)}...${state.apiKey.slice(-4)}`;
-      $("key-banner-title").textContent = "Your API key is connected";
-      $("key-banner-sub").textContent = "Pre-filled into your chat setup, hosted model endpoints, and API snippets.";
+      $("key-banner-title").textContent = "API key connected";
+      $("key-banner-sub").textContent = "Pre-filled into all snippets below.";
     } else {
-      $("key-banner-title").textContent = "Get your free API key";
-      $("key-banner-sub").textContent = "Includes $1.00 free cloud GPU credit — no credit card required.";
+      $("key-banner-title").textContent = "Free API key";
+      $("key-banner-sub").textContent = "Includes $1.00 cloud GPU credit. No card required.";
     }
     renderSnippets();
   }
@@ -252,7 +257,7 @@
     setApiKey(created.api_key);
     updateUsageUI(created.usage);
     await refreshSession();
-    showBanner(`Free workspace created with ${usd(created.usage.remaining_microusd)} cloud GPU credit!`, "ok");
+    showBanner(`Workspace ready with ${usd(created.usage.remaining_microusd)} free credit.`, "ok");
     return state.apiKey;
   }
 
@@ -263,7 +268,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Visual Input -> Answer Examples Table (Zero JSON for Beginners!)
+  // Visual Input -> Answer Examples Table
   // -------------------------------------------------------------------------
 
   function addExampleRow(inputVal = "", expectedVal = "") {
@@ -274,19 +279,19 @@
     const inp = document.createElement("input");
     inp.type = "text";
     inp.className = "ex-in";
-    inp.placeholder = "Example user message...";
+    inp.placeholder = "Input...";
     inp.value = inputVal;
 
     const out = document.createElement("input");
     out.type = "text";
     out.className = "ex-out";
-    out.placeholder = state.specialistMode === "rlvr-grpo" ? '{"queue":"FIN-P0","sla_min":15}' : "Expected label...";
+    out.placeholder = state.activeModel === "rlvr-grpo" ? '{"queue":"FIN-P0","sla_min":15}' : "Answer...";
     out.value = expectedVal;
 
     const del = document.createElement("button");
     del.type = "button";
     del.className = "row-del";
-    del.title = "Remove row";
+    del.title = "Remove";
     del.textContent = "×";
     del.addEventListener("click", () => {
       if (table.querySelectorAll(".example-row").length > 2) {
@@ -305,9 +310,7 @@
   function populateExamplesTable(rows) {
     const table = $("examples-table");
     table.innerHTML = "";
-    for (const r of rows || []) {
-      addExampleRow(r.input || "", r.expected || "");
-    }
+    for (const r of rows || []) addExampleRow(r.input || "", r.expected || "");
     state.customExamplesDirty = false;
   }
 
@@ -370,7 +373,7 @@
       left.textContent = m;
       const right = document.createElement("span");
       right.className = "pill gpu";
-      right.textContent = "Trainable Open AI";
+      right.textContent = "Open LoRA";
       row.append(left, right);
       modelsList.appendChild(row);
     }
@@ -382,7 +385,7 @@
     propSel.innerHTML = "";
     const autoProp = document.createElement("option");
     autoProp.value = "";
-    autoProp.textContent = "Auto (recommended)";
+    autoProp.textContent = "Auto";
     propSel.appendChild(autoProp);
 
     for (const m of info.models || []) {
@@ -395,17 +398,6 @@
       o2.value = m.id;
       o2.textContent = m.name;
       propSel.appendChild(o2);
-
-      const row = document.createElement("div");
-      row.className = "history-row";
-      const left = document.createElement("span");
-      left.className = "small-text";
-      left.textContent = m.name;
-      const right = document.createElement("span");
-      right.className = "pill";
-      right.textContent = "LLM";
-      row.append(left, right);
-      modelsList.appendChild(row);
     }
 
     const optSel = $("optimizer-select");
@@ -413,7 +405,7 @@
     for (const o of info.optimizers || []) {
       const el = document.createElement("option");
       el.value = o.id;
-      el.textContent = o.id === "auto" ? "Auto (recommended)" : `${o.name} (${o.id})`;
+      el.textContent = o.id === "auto" ? "Auto" : o.name;
       optSel.appendChild(el);
     }
     const objSel = $("objective-select");
@@ -427,50 +419,19 @@
 
     const gpuBadge = $("gpu-badge");
     gpuBadge.hidden = false;
-    gpuBadge.textContent = info.modal_enabled ? "Cloud GPUs Ready" : "GPUs Offline";
+    gpuBadge.textContent = info.modal_enabled ? "GPUs Online" : "GPUs Offline";
     gpuBadge.className = `pill ${info.modal_enabled ? "gpu" : "err"}`;
 
     if (info.evolution) {
       const evo = info.evolution;
       const evoBadge = $("evo-badge");
       evoBadge.hidden = false;
-      const benchPct = evo.active_benchmark_score > 0
-        ? ` · ${Math.round(evo.active_benchmark_score * 100)}% Meta-Bench`
+      const detail = evo.active_benchmark_score > 0
+        ? ` · ${Math.round(evo.active_benchmark_score * 100)}%`
         : ` · ${evo.strategies_count || 0} Playbooks`;
-      evoBadge.textContent = `Engine Gen v${evo.active_generation || 1}${benchPct}`;
+      evoBadge.textContent = `Gen v${evo.active_generation || 1}${detail}`;
     }
 
-    updateCostEstimate();
-  }
-
-  function loadSpecialistStarter(mode) {
-    state.specialistMode = mode;
-    document.querySelectorAll(".switch-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.spMode === mode);
-    });
-    const starter = getDlStarter(mode);
-    if (!starter) return;
-
-    $("sp-instruction").value = starter.system_prompt || "";
-    populateExamplesTable(starter.train || []);
-    $("holdout-input").value = JSON.stringify(starter.holdout || [], null, 2);
-    if (starter.base_model) $("ft-base-model").value = starter.base_model;
-    $("ft-objective").value = starter.objective || (mode === "rlvr-grpo" ? "json" : "normalized");
-    $("ft-scoring-json").value = JSON.stringify(starter.scoring || {});
-    $("dl-trials").value = String(mode === "rlvr-grpo" ? 1 : 2);
-    $("ft-steps-wrap").hidden = mode !== "rlvr-grpo";
-    $("ft-group-wrap").hidden = mode !== "rlvr-grpo";
-    $("ft-epochs-wrap").hidden = mode !== "selfplay-sft";
-    if (mode === "rlvr-grpo") {
-      $("ft-steps").value = String(starter.steps || 6);
-      $("ft-group").value = String(starter.group_size || 4);
-      $("ft-lr").value = "0.0005";
-      $("examples-hint").textContent = "Pre-loaded with an incident JSON routing demo — trains with verifiable RL on GPU, then test it live!";
-    } else {
-      $("ft-epochs").value = String(starter.epochs || 6);
-      $("ft-lr").value = "0.0004";
-      $("examples-hint").textContent = "Pre-loaded with a ticket routing demo (0% → 100% on L4) — click Start now, or edit rows with your own data.";
-    }
     updateCostEstimate();
   }
 
@@ -489,13 +450,32 @@
     });
     $("cases-badge").textContent = "Ready";
     $("cases-badge").className = "inline-badge";
-    $("cases-hint").textContent = `${p.train.length} practice + ${p.holdout.length} unseen test cases loaded.`;
+    $("cases-hint").textContent = `${p.train.length} train · ${p.holdout.length} unseen tests.`;
   }
 
-  function loadGoalStarter(goalId) {
-    if (goalId === "specialist") {
-      loadSpecialistStarter(state.specialistMode);
-    } else if (goalId === "speedup") {
+  function loadModelStarter(modelId) {
+    if (modelId === "selfplay-sft" || modelId === "rlvr-grpo") {
+      const starter = getDlStarter(modelId);
+      if (!starter) return;
+      $("sp-instruction").value = starter.system_prompt || "";
+      populateExamplesTable(starter.train || []);
+      $("holdout-input").value = JSON.stringify(starter.holdout || [], null, 2);
+      if (starter.base_model) $("ft-base-model").value = starter.base_model;
+      $("ft-objective").value = starter.objective || (modelId === "rlvr-grpo" ? "json" : "normalized");
+      $("ft-scoring-json").value = JSON.stringify(starter.scoring || {});
+      $("dl-trials").value = String(modelId === "rlvr-grpo" ? 1 : 2);
+      $("ft-steps-wrap").hidden = modelId !== "rlvr-grpo";
+      $("ft-group-wrap").hidden = modelId !== "rlvr-grpo";
+      $("ft-epochs-wrap").hidden = modelId !== "selfplay-sft";
+      if (modelId === "rlvr-grpo") {
+        $("ft-steps").value = String(starter.steps || 6);
+        $("ft-group").value = String(starter.group_size || 4);
+        $("ft-lr").value = "0.0005";
+      } else {
+        $("ft-epochs").value = String(starter.epochs || 6);
+        $("ft-lr").value = "0.0004";
+      }
+    } else if (modelId === "kernel-evolve") {
       const s = getDlStarter("kernel-evolve");
       if (s) {
         $("ke-ref").value = s.reference_code || "";
@@ -504,43 +484,50 @@
         $("ke-dtype").value = s.dtype || "float16";
         $("dl-trials").value = "2";
       }
-      $("ke-goal").value = "Fuse RMSNorm + SiLU into a fast Triton GPU kernel passing exact accuracy checks.";
-    } else if (goalId === "model") {
+      $("ke-goal").value = "Fuse RMSNorm + SiLU into a fast Triton GPU kernel.";
+    } else if (modelId === "autoresearch") {
       const s = getDlStarter("autoresearch");
       if (s) {
         $("ar-code").value = s.code || "";
         $("ar-budget-sec").value = String(s.time_budget_sec || 15);
         $("dl-trials").value = "2";
       }
-      $("ar-goal").value = "Minimize held-out validation error as far as possible within the time budget.";
-    } else if (goalId === "prompt") {
+      $("ar-goal").value = "Minimize held-out validation error within budget.";
+    } else {
       loadPromptPreset(state.promptPreset || "router");
     }
     updateCostEstimate();
   }
 
-  function selectGoal(goalId) {
-    state.activeGoal = goalId;
-    const isPrompt = goalId === "prompt";
-    const meta = GOAL_META[goalId] || GOAL_META.specialist;
+  function selectModel(modelId, { scroll = false } = {}) {
+    state.activeModel = modelId;
+    const isPrompt = modelId === "prompt";
+    const isFinetune = modelId === "selfplay-sft" || modelId === "rlvr-grpo";
+    const meta = MODEL_META[modelId] || MODEL_META["selfplay-sft"];
 
-    document.querySelectorAll("#goal-cards .loop-card").forEach((c) => {
-      c.classList.toggle("active", c.dataset.goal === goalId);
+    document.querySelectorAll("#model-gallery .gallery-card").forEach((c) => {
+      const active = c.dataset.model === modelId;
+      c.classList.toggle("active", active);
+      const cta = c.querySelector(".g-cta");
+      if (cta) cta.textContent = active ? "Selected ✓" : "Select →";
     });
 
-    $("panel-specialist").hidden = goalId !== "specialist";
-    $("panel-speedup").hidden = goalId !== "speedup";
-    $("panel-model").hidden = goalId !== "model";
+    $("runner-title").textContent = meta.title;
+    $("runner-sub").textContent = meta.sub;
+    $("run-btn").textContent = meta.cta;
+    $("launch-sub").textContent = meta.launchSub;
+
+    $("panel-specialist").hidden = !isFinetune;
+    $("panel-speedup").hidden = modelId !== "kernel-evolve";
+    $("panel-model").hidden = modelId !== "autoresearch";
     $("panel-prompt").hidden = !isPrompt;
 
     $("adv-gpu-grid").hidden = isPrompt;
-    $("adv-finetune").hidden = goalId !== "specialist";
-    $("adv-kernel").hidden = goalId !== "speedup";
+    $("adv-finetune").hidden = !isFinetune;
+    $("adv-kernel").hidden = modelId !== "kernel-evolve";
     $("adv-prompt").hidden = !isPrompt;
-    $("adv-holdout").hidden = !(goalId === "specialist" || isPrompt);
+    $("adv-holdout").hidden = !(isFinetune || isPrompt);
 
-    $("run-btn").textContent = meta.cta;
-    $("launch-sub").textContent = meta.sub;
     $("empty-title").textContent = meta.emptyTitle;
     $("empty-desc").textContent = meta.emptyDesc;
     $("how-1-title").textContent = meta.how1[0];
@@ -550,14 +537,17 @@
     $("how-3-title").textContent = meta.how3[0];
     $("how-3-desc").textContent = meta.how3[1];
 
-    loadGoalStarter(goalId);
+    loadModelStarter(modelId);
+    if (scroll) {
+      $("runner-workspace").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   }
 
   function updateCostEstimate() {
     const el = $("cost-estimate");
     const tag = $("adv-summary-tag");
-    if (state.activeGoal === "prompt") {
-      el.textContent = "Est. ~$0.01 · No GPU";
+    if (state.activeModel === "prompt") {
+      el.textContent = "~$0.01";
       tag.textContent = "No GPU";
       return;
     }
@@ -565,19 +555,15 @@
     const gpuId = $("gpu-tier-select").value || "L4";
     const tier = (info && info.gpu_tiers ? info.gpu_tiers : []).find((g) => g.id === gpuId);
     const trials = Math.max(1, Number($("dl-trials").value || 2));
-    tag.textContent = `Auto (${gpuId} · ${trials} rounds)`;
-    if (!tier) {
-      el.textContent = "";
-      return;
-    }
+    tag.textContent = `Auto (${gpuId})`;
+    if (!tier) return;
     const perMin = Number(tier.billed_usd_per_minute ?? tier.billed_usd_per_min ?? 0);
-    const estMin = activeBackendLoop() === "kernel-evolve" ? 0.2 * trials : 0.4 * trials;
-    const estUsd = Math.max(0.01, estMin * perMin);
-    el.textContent = `Est. ~$${estUsd.toFixed(2)}`;
+    const estMin = state.activeModel === "kernel-evolve" ? 0.2 * trials : 0.4 * trials;
+    el.textContent = `~$${Math.max(0.01, estMin * perMin).toFixed(2)}`;
   }
 
   // -------------------------------------------------------------------------
-  // Live & Finished SVG Improvement Curve (100% strict-CSP safe!)
+  // Light-Mode Crisp SVG Chart (100% strict-CSP safe)
   // -------------------------------------------------------------------------
 
   function svgEl(tag, attrs = {}, text = null) {
@@ -597,7 +583,7 @@
     for (const p of points || []) {
       if (typeof p.metric === "number") {
         series.push({
-          label: p.status === "baseline" ? "Before" : `Round ${p.id}`,
+          label: p.status === "baseline" ? "Before" : `R${p.id}`,
           value: p.metric,
           status: p.status || "kept",
         });
@@ -605,7 +591,7 @@
     }
     if (series.length === 0) return false;
 
-    const W = 540, H = 172, padL = 56, padR = 24, padT = 20, padB = 30;
+    const W = 540, H = 166, padL = 54, padR = 24, padT = 20, padB = 28;
     const plotW = W - padL - padR, plotH = H - padT - padB;
     const allVals = series.map((s) => s.value);
     if (typeof target === "number") allVals.push(target);
@@ -621,24 +607,24 @@
 
     const xOf = (idx) => (series.length === 1 ? padL + plotW / 2 : padL + (idx / (series.length - 1)) * plotW);
     const yOf = (val) => padT + ((maxV - val) / (maxV - minV)) * plotH;
-    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Improvement progress chart" });
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Progress chart" });
 
     for (let g = 0; g <= 2; g++) {
       const frac = g / 2;
       const val = maxV - frac * (maxV - minV);
       const y = padT + frac * plotH;
-      svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "#232b3e", "stroke-width": 1 }));
+      svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: "#e2e8f0", "stroke-width": 1 }));
       svg.appendChild(svgEl("text", {
-        x: padL - 8, y: y + 4, fill: "#94a3b8", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "end",
+        x: padL - 8, y: y + 4, fill: "#64748b", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "end",
       }, formatMetric(val, metricName)));
     }
     if (typeof baseline === "number") {
       const by = yOf(baseline);
-      svg.appendChild(svgEl("line", { x1: padL, y1: by, x2: W - padR, y2: by, stroke: "#64748b", "stroke-width": 1, "stroke-dasharray": "4 4" }));
+      svg.appendChild(svgEl("line", { x1: padL, y1: by, x2: W - padR, y2: by, stroke: "#94a3b8", "stroke-width": 1, "stroke-dasharray": "4 4" }));
     }
     if (typeof target === "number") {
       const ty = yOf(target);
-      svg.appendChild(svgEl("line", { x1: padL, y1: ty, x2: W - padR, y2: ty, stroke: "#818cf8", "stroke-width": 1.3, "stroke-dasharray": "5 3" }));
+      svg.appendChild(svgEl("line", { x1: padL, y1: ty, x2: W - padR, y2: ty, stroke: "#4f46e5", "stroke-width": 1.3, "stroke-dasharray": "5 3" }));
     }
 
     let bestSoFar = series[0].value;
@@ -648,20 +634,20 @@
     });
     if (coords.length >= 2) {
       svg.appendChild(svgEl("polyline", {
-        points: coords.join(" "), fill: "none", stroke: "#22c55e", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round",
+        points: coords.join(" "), fill: "none", stroke: "#16a34a", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round",
       }));
     }
 
     series.forEach((pt, idx) => {
       const cx = xOf(idx), cy = yOf(pt.value);
-      const fill = pt.status === "baseline" ? "#94a3b8" : pt.status === "kept" ? "#22c55e" : "#475569";
-      svg.appendChild(svgEl("circle", { cx, cy, r: pt.status === "kept" ? 5.5 : 4, fill, stroke: "#090b10", "stroke-width": 1.5 }));
+      const fill = pt.status === "baseline" ? "#94a3b8" : pt.status === "kept" ? "#16a34a" : "#cbd5e1";
+      svg.appendChild(svgEl("circle", { cx, cy, r: pt.status === "kept" ? 5.5 : 4, fill, stroke: "#ffffff", "stroke-width": 2 }));
       svg.appendChild(svgEl("text", {
-        x: cx, y: H - 8, fill: "#94a3b8", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "middle",
+        x: cx, y: H - 7, fill: "#64748b", "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "middle",
       }, pt.label));
       svg.appendChild(svgEl("text", {
-        x: cx, y: Math.max(12, cy - 9), fill: pt.status === "kept" ? "#86efac" : "#cbd5e1",
-        "font-size": 10, "font-family": "ui-monospace, monospace", "text-anchor": "middle",
+        x: cx, y: Math.max(12, cy - 9), fill: pt.status === "kept" ? "#15803d" : "#475569",
+        "font-size": 10, "font-weight": pt.status === "kept" ? "700" : "500", "font-family": "ui-monospace, monospace", "text-anchor": "middle",
       }, formatMetric(pt.value, metricName)));
     });
     container.appendChild(svg);
@@ -757,7 +743,7 @@
       if (Array.isArray(t.epoch_losses) && t.epoch_losses.length) {
         const pre = document.createElement("pre");
         pre.className = "code-box small-code";
-        pre.textContent = `Examples trained: ${t.train_pairs_count || "?"}\nTraining loss curve: ${t.epoch_losses.join(" → ")}`;
+        pre.textContent = `Examples: ${t.train_pairs_count || "?"}\nLoss: ${t.epoch_losses.join(" → ")}`;
         detail.appendChild(pre);
       }
       if (t.diff) {
@@ -797,7 +783,7 @@
 
   function loraSnippetText(baseModel, filename) {
     return [
-      `# Unzip ${filename} to ./rsi_lora_adapter, then run:`,
+      `# Unzip ${filename} to ./rsi_lora_adapter`,
       `from transformers import AutoModelForCausalLM, AutoTokenizer`,
       `from peft import PeftModel`,
       `base = AutoModelForCausalLM.from_pretrained("${baseModel}", device_map="auto")`,
@@ -825,12 +811,12 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
     } catch (err) {
-      showBanner(err.message || "Could not download file.", "warn");
+      showBanner(err.message || "Download failed.", "warn");
     }
   }
 
   // -------------------------------------------------------------------------
-  // Narrated Human Progress + Interactive Live Playground
+  // Narrated Progress & Live Playground
   // -------------------------------------------------------------------------
 
   function renderNarratedSteps(req, prog) {
@@ -841,28 +827,24 @@
     const steps = [];
 
     if (req.kind === "dl") {
-      steps.push({ text: `Allocated isolated NVIDIA ${req.gpu || "L4"} cloud GPU`, active: !stage });
+      steps.push({ text: `Cloud NVIDIA ${req.gpu || "L4"} GPU allocated`, active: !stage });
       if (loop === "selfplay-sft") {
-        steps.push({ text: "Round 1: Measuring untrained baseline & fine-tuning neural weights on your examples", active: stage.includes("trial_1") });
+        steps.push({ text: "Round 1: Baseline check & LoRA training", active: stage.includes("trial_1") });
         if (stage.includes("trial_2") || (prog.trials || 0) >= 1) {
-          steps.push({ text: "Round 2: Analyzing mistakes, generating harder practice cases & re-verifying on unseen tests", active: stage.includes("trial_2") });
+          steps.push({ text: "Round 2: Hard-case practice & holdout check", active: stage.includes("trial_2") });
         }
       } else if (loop === "rlvr-grpo") {
-        steps.push({ text: "Running verifiable reinforcement learning (GRPO) weight updates on GPU", active: true });
+        steps.push({ text: "Running verifiable RL (GRPO) weight updates", active: true });
       } else if (loop === "kernel-evolve") {
-        steps.push({ text: "Benchmarking baseline PyTorch function speed on CUDA", active: stage === "baseline_gpu" });
-        if (stage && stage !== "baseline_gpu") {
-          steps.push({ text: "Rewriting into fused Triton GPU kernels & checking exact accuracy", active: true });
-        }
+        steps.push({ text: "Benchmarking original PyTorch op on CUDA", active: stage === "baseline_gpu" });
+        if (stage && stage !== "baseline_gpu") steps.push({ text: "Fusing Triton GPU kernels & verifying accuracy", active: true });
       } else {
-        steps.push({ text: "Training baseline neural network on GPU to record starting error", active: stage === "baseline_gpu" });
-        if (stage && stage !== "baseline_gpu") {
-          steps.push({ text: "Proposing & training upgraded PyTorch architectures/optimizers", active: true });
-        }
+        steps.push({ text: "Training baseline model on GPU", active: stage === "baseline_gpu" });
+        if (stage && stage !== "baseline_gpu") steps.push({ text: "Evolving & training upgraded PyTorch code", active: true });
       }
     } else {
-      steps.push({ text: "Testing your original prompt on unseen cases", active: !stage });
-      steps.push({ text: "Rewriting instructions from mistakes & verifying winner", active: Boolean(stage) });
+      steps.push({ text: "Scoring original prompt", active: !stage });
+      steps.push({ text: "Rewriting & verifying on unseen cases", active: Boolean(stage) });
     }
 
     for (const s of steps) {
@@ -882,27 +864,26 @@
     block.hidden = false;
     const req = job.request || {};
     const res = job.result || {};
-    $("playground-badge").textContent = res.checkpoint_id ? `Hosted on ${res.gpu_name || "Cloud GPU"}` : "Hosted Prompt Ready";
+    $("playground-badge").textContent = res.checkpoint_id ? `Hosted ${res.gpu_name || "GPU"}` : "Hosted Prompt";
     $("playground-result").hidden = true;
     $("playground-error").hidden = true;
     $("pg-meta").hidden = true;
 
-    // Pick 3 super-helpful quick-test chips from unseen holdout cases (or sensible defaults)
     const chipsWrap = $("playground-chips");
     chipsWrap.innerHTML = "";
     const holdout = (req.task && Array.isArray(req.task.holdout)) ? req.task.holdout : [];
     const samples = holdout.length
       ? holdout.slice(0, 3).map((h) => h.input)
       : [
-          "I cannot log in to view my latest invoice — account locked!",
-          "My card was charged twice today — need an urgent refund!",
-          "How do I invite a new teammate to our workspace?",
+          "I cannot sign in to view my invoice — locked out!",
+          "My card was charged twice today!",
+          "How do I invite a teammate?",
         ];
     for (const text of samples) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "chip";
-      btn.textContent = text.length > 42 ? text.slice(0, 40) + "…" : text;
+      btn.textContent = text.length > 38 ? text.slice(0, 36) + "…" : text;
       btn.addEventListener("click", () => {
         $("playground-input").value = text;
         runPlaygroundPredict(text);
@@ -925,21 +906,18 @@
     errEl.hidden = true;
     btn.disabled = true;
     const orig = btn.textContent;
-    btn.textContent = "Running on GPU...";
+    btn.textContent = "Testing...";
     try {
       await ensureApiKey();
       const predPath = new URL(state.activeJob.predict_url).pathname;
-      const out = await api(predPath, {
-        method: "POST",
-        body: { input: inputText, compare_baseline: true },
-      });
+      const out = await api(predPath, { method: "POST", body: { input: inputText, compare_baseline: true } });
       $("pg-before").textContent = out.baseline_output || "(empty)";
       $("pg-after").textContent = out.trained_output || "(empty)";
       $("playground-result").hidden = false;
       const bits = [];
       if (out.gpu_name) bits.push(out.gpu_name);
       if (typeof out.gpu_seconds === "number") bits.push(`${out.gpu_seconds}s`);
-      if (typeof out.billed_microusd === "number") bits.push(`Billed ${usd(out.billed_microusd)}`);
+      if (typeof out.billed_microusd === "number") bits.push(usd(out.billed_microusd));
       $("pg-meta").textContent = bits.join(" · ");
       $("pg-meta").hidden = bits.length === 0;
       if (out.usage) updateUsageUI(out.usage);
@@ -953,7 +931,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Render Active Job in Console
+  // Render Job in Results Panel
   // -------------------------------------------------------------------------
 
   function renderJob(job) {
@@ -972,21 +950,19 @@
     const res = job.result;
 
     if (running) {
-      $("progress-title").textContent = isDl
-        ? `Training on cloud NVIDIA ${req.gpu || "L4"} GPU...`
-        : "Optimizing and testing on unseen cases...";
+      $("progress-title").textContent = isDl ? `Running on NVIDIA ${req.gpu || "L4"}...` : "Optimizing prompt...";
       const bits = [];
-      if (typeof prog.gpu_seconds === "number" && prog.gpu_seconds > 0) bits.push(`${prog.gpu_seconds}s GPU time`);
-      if (job.usage && job.usage.spent_microusd) bits.push(`Cost so far: ${usd(job.usage.spent_microusd)}`);
-      $("progress-sub").textContent = bits.join(" · ") || "Usually takes 15–45 seconds...";
+      if (typeof prog.gpu_seconds === "number" && prog.gpu_seconds > 0) bits.push(`${prog.gpu_seconds}s GPU`);
+      if (job.usage && job.usage.spent_microusd) bits.push(usd(job.usage.spent_microusd));
+      $("progress-sub").textContent = bits.join(" · ") || "Usually 15–45s";
       renderNarratedSteps(req, prog);
 
       const trace = Array.isArray(prog.trace) ? prog.trace : [];
       if (trace.length > 0) {
         const mName = req.loop === "autoresearch" ? "val_loss" : req.loop === "kernel-evolve" ? "speedup" : "holdout_accuracy";
         const dir = prog.direction || (mName === "val_loss" ? "lower" : "higher");
-        $("curve-title").textContent = "Live Improvement Curve";
-        $("curve-meta").textContent = typeof prog.best_metric === "number" ? `Best so far: ${formatMetric(prog.best_metric, mName)}` : "";
+        $("curve-title").textContent = "Live Curve";
+        $("curve-meta").textContent = typeof prog.best_metric === "number" ? `Best: ${formatMetric(prog.best_metric, mName)}` : "";
         $("curve-block").hidden = !renderCurve($("curve-chart"), {
           baseline: prog.baseline_metric, points: trace, metricName: mName, direction: dir, target: req.target_score,
         });
@@ -1015,13 +991,13 @@
     });
     $("curve-block").hidden = !curveDrawn;
     if (curveDrawn) {
-      $("curve-title").textContent = `${loopLabel(res.method || req.loop)} · Progress`;
-      $("curve-meta").textContent = res.target_reached ? "Target reached early!" : `${(res.trials || []).length} rounds verified`;
+      $("curve-title").textContent = loopLabel(res.method || req.loop);
+      $("curve-meta").textContent = res.target_reached ? "Target reached" : `${(res.trials || []).length} rounds`;
     }
 
     $("verdict-banner").className = `verdict-banner ${verdict}`;
     const vBadge = $("verdict-badge");
-    vBadge.textContent = verdict === "improved" ? "Verified Winner!" : verdict === "promising" ? "Promising Gain" : "Completed";
+    vBadge.textContent = verdict === "improved" ? "Verified Winner" : verdict === "promising" ? "Promising" : "Completed";
     vBadge.className = `pill ${verdict === "improved" ? "live" : verdict === "promising" ? "demo" : ""}`;
 
     const hwBadge = $("gpu-hw-badge");
@@ -1034,24 +1010,22 @@
     }
 
     const costSpent = job.usage ? job.usage.spent_microusd : 0;
-    $("m-cost").textContent = costSpent ? `Cost: ${usd(costSpent)}` : "";
-    $("m-base-label").textContent = metricName === "val_loss" ? "Before (Error)" : metricName === "speedup" ? "Before (Speed)" : "Before (Accuracy)";
-    $("m-cand-label").textContent = metricName === "val_loss" ? "After (Error)" : metricName === "speedup" ? "After (Speed)" : "After (Accuracy)";
+    $("m-cost").textContent = costSpent ? usd(costSpent) : "";
+    $("m-base-label").textContent = "Before";
+    $("m-cand-label").textContent = "After";
     $("m-baseline").textContent = formatMetric(baseMetric, metricName);
     $("m-candidate").textContent = formatMetric(candMetric, metricName);
     $("m-delta").textContent = formatDelta(baseMetric, candMetric, metricName);
     $("verdict-note").textContent = (res.evidence && res.evidence.note) || "";
 
-    // Interactive Live Playground (for trained LoRA models & upgraded prompts!)
     setupPlayground(job);
 
-    // Download & Copy buttons
     const dlBtn = $("download-winner-btn");
     const copyBtn = $("copy-winner-btn");
     if (job.download_url) {
       dlBtn.hidden = false;
       dlBtn.textContent = res.checkpoint_id
-        ? `Download Weights .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "LoRA"})`
+        ? `Weights .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "LoRA"})`
         : `Download ${res.download_filename || "winner.py"}`;
       dlBtn.onclick = () => triggerAuthenticatedDownload(job.download_url, res.download_filename || "artifact.bin");
     } else {
@@ -1062,24 +1036,23 @@
     if (res.checkpoint_id) {
       $("winner-code-block").hidden = true;
       $("lora-block").hidden = false;
-      $("lora-meta-title").textContent = `${res.checkpoint_id}.zip · ${res.base_model || "Qwen"}`;
-      $("lora-size-tag").textContent = res.artifact_bytes ? `${(res.artifact_bytes / 1e6).toFixed(1)} MB` : "Ready";
+      $("lora-meta-title").textContent = `${res.checkpoint_id}.zip`;
+      $("lora-size-tag").textContent = res.artifact_bytes ? `${(res.artifact_bytes / 1e6).toFixed(1)} MB` : "LoRA";
       $("lora-snippet").textContent = loraSnippetText(res.base_model || "Qwen/Qwen2.5-0.5B-Instruct", res.download_filename || `${res.checkpoint_id}.zip`);
-      copyBtn.textContent = "Copy Python load code";
+      copyBtn.textContent = "Copy PEFT code";
       copyBtn.dataset.copyValue = $("lora-snippet").textContent;
     } else {
       $("lora-block").hidden = true;
       $("winner-code-block").hidden = false;
-      $("winner-heading").textContent = res.download_filename ? `Winning ${res.download_filename}` : "Winning prompt";
+      $("winner-heading").textContent = res.download_filename ? res.download_filename : "Winning prompt";
       $("winner-text").textContent = winnerCode || JSON.stringify(res.winner || {}, null, 2);
-      copyBtn.textContent = res.download_filename ? `Copy ${res.download_filename}` : "Copy winning prompt";
+      copyBtn.textContent = "Copy code";
       copyBtn.dataset.copyValue = $("winner-text").textContent;
     }
 
     $("copy-share-btn").hidden = !job.share_url;
     $("copy-share-btn").dataset.shareUrl = job.share_url || "";
 
-    // Technical details inside collapsible drawer
     renderTrialInspector(res.trials || [], metricName);
     const diffText = res.code_diff || res.prompt_diff || "";
     $("diff-block").hidden = !diffText;
@@ -1093,7 +1066,6 @@
     $("regressed-block").hidden = regressed.length === 0;
     if (regressed.length) renderCaseCards($("regressed-list"), regressed);
 
-    // Compact Platform Self-Improvement card
     const ml = res.meta_learning;
     const mlBlock = $("meta-learning-block");
     const mlCard = $("meta-learning-card");
@@ -1104,25 +1076,16 @@
       top.className = "label-row";
       const heading = document.createElement("strong");
       heading.className = "small-heading";
-      heading.textContent = `Powered by RSI Engine Gen v${ml.active_generation || 1}`;
+      heading.textContent = `RSI Engine Gen v${ml.active_generation || 1}`;
       const tag = document.createElement("span");
       tag.className = `pill ${ml.learned ? "live" : ""}`;
-      tag.textContent = ml.learned
-        ? `Upgrade queue: ${ml.pending_trajectories || 0}/${ml.auto_evolve_every || 5}`
-        : "Private opt-out";
+      tag.textContent = ml.learned ? `${ml.pending_trajectories || 0}/${ml.auto_evolve_every || 5} to Gen v${(ml.active_generation || 1) + 1}` : "Private";
       top.append(heading, tag);
       mlCard.appendChild(top);
-
-      if (Array.isArray(ml.accelerated_by) && ml.accelerated_by.length) {
-        const p = document.createElement("p");
-        p.className = "small-text muted";
-        p.textContent = `Accelerated by ${ml.accelerated_by.length} proven GPU strategies from prior runs.`;
-        mlCard.appendChild(p);
-      }
       if (ml.trajectory_saved) {
         const p = document.createElement("p");
-        p.className = "small-text";
-        p.textContent = "This verified win made RSI Library smarter for future runs (anonymized metrics only).";
+        p.className = "small-text muted";
+        p.textContent = `Accelerated by ${(ml.accelerated_by || []).length} playbooks · +1 verified win learned.`;
         mlCard.appendChild(p);
       }
     } else {
@@ -1131,7 +1094,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Polling & Launch Submission
+  // Polling & Submission
   // -------------------------------------------------------------------------
 
   function stopPolling() {
@@ -1175,27 +1138,25 @@
 
     try {
       await ensureApiKey();
-      const loop = activeBackendLoop();
+      const loop = state.activeModel;
       const rawTarget = $("target-score-input").value.trim();
       const targetScore = rawTarget === "" ? null : Number(rawTarget);
-      if (targetScore !== null && !Number.isFinite(targetScore)) {
-        throw new Error("Target score must be a valid number.");
-      }
+      if (targetScore !== null && !Number.isFinite(targetScore)) throw new Error("Target must be a number.");
 
       let payload;
       if (loop === "prompt") {
         const promptText = $("prompt-input").value.trim();
         const goal = $("prompt-goal").value.trim();
-        if (!promptText) throw new Error("Enter a prompt to upgrade.");
+        if (!promptText) throw new Error("Enter a prompt.");
         let train = (PROMPT_PRESETS[state.promptPreset] || PROMPT_PRESETS.router).train;
         let holdout;
         if (state.autoDraftOnRun) {
-          btn.textContent = "Creating unseen test cases...";
+          btn.textContent = "Drafting tests...";
           const drafted = await api("/v1/draft-tests", {
             method: "POST",
             body: {
               prompt: promptText,
-              goal: goal || "Improve accuracy on edge cases",
+              goal: goal || "Improve accuracy",
               objective: $("objective-select").value,
               proposer_model: $("proposer-model-select").value || undefined,
             },
@@ -1249,16 +1210,12 @@
         } else if (loop === "kernel-evolve") {
           payload.reference_code = $("ke-ref").value;
           payload.candidate_code = $("ke-cand").value;
-          payload.shapes = parseJsonField("ke-shapes", "Tensor shapes");
+          payload.shapes = parseJsonField("ke-shapes", "Shapes");
           payload.dtype = $("ke-dtype").value || "float16";
         } else {
           const tableRows = readExamplesTable();
-          if (tableRows.length < 2) {
-            throw new Error("Add at least 2 Input → Right Answer examples in the table.");
-          }
+          if (tableRows.length < 2) throw new Error("Add at least 2 examples.");
           let holdoutRows = parseJsonField("holdout-input", "Unseen test split");
-          // If the user wrote their own custom examples (8+ rows) and didn't edit holdout JSON,
-          // automatically create a clean unseen holdout split so beginners never hit JSON errors!
           if (state.customExamplesDirty && tableRows.length >= 8) {
             const splitAt = Math.max(2, tableRows.length - 6);
             holdoutRows = tableRows.slice(splitAt);
@@ -1269,7 +1226,7 @@
           payload.base_model = $("ft-base-model").value;
           payload.system_prompt = $("sp-instruction").value.trim() || "Follow the instructions accurately.";
           payload.objective = $("ft-objective").value;
-          payload.scoring = parseJsonField("ft-scoring-json", "Scoring config");
+          payload.scoring = parseJsonField("ft-scoring-json", "Scoring JSON");
           payload.lr = Number($("ft-lr").value || 0.0004);
           if (loop === "rlvr-grpo") {
             payload.steps = Number($("ft-steps").value || 6);
@@ -1280,16 +1237,14 @@
         }
       }
 
-      btn.textContent = loop === "prompt" ? "Starting..." : "Spinning up cloud GPU...";
+      btn.textContent = loop === "prompt" ? "Starting..." : "Starting GPU...";
       const job = await api("/v1/optimize", { method: "POST", body: payload });
       renderJob(job);
       pollJob(job.id);
     } catch (err) {
       errEl.hidden = false;
-      errEl.textContent = err.message || "Could not start run.";
-      if (err.status === 402) {
-        showBanner("Out of credits. Top up a compute credit pack on the My Models & Credits tab.", "warn");
-      }
+      errEl.textContent = err.message || "Could not start.";
+      if (err.status === 402) showBanner("Out of credits. Top up in My Models & Credits.", "warn");
     } finally {
       btn.disabled = false;
       btn.textContent = origText;
@@ -1297,7 +1252,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Tab 2: Use in Chat & Apps
+  // Tab 2: Chat & API
   // -------------------------------------------------------------------------
 
   function renderSnippets() {
@@ -1308,24 +1263,21 @@
     $("mcp-endpoint-code").textContent = mcpUrl;
     $("mcp-config-snippet").textContent = JSON.stringify({
       mcpServers: {
-        "rsi-library": {
-          url: mcpUrl,
-          headers: { Authorization: `Bearer ${key}` },
-        },
+        "rsi-library": { url: mcpUrl, headers: { Authorization: `Bearer ${key}` } },
       },
     }, null, 2);
 
     $("chat-ex-1").textContent =
-      `Use RSI Library to train a specialist AI on our support ticket codes (selfplay-sft on L4), wait until it hits 100% accuracy, and then test it with predict_model on "I cannot log in to view my March invoice".`;
+      `Train a specialist AI with RSI Library (selfplay-sft on L4) and test it with predict_model on "I cannot log in to view my invoice".`;
     $("chat-ex-2").textContent =
-      `Use RSI Library to speed up my PyTorch RMSNorm + SiLU function on an L4 GPU (kernel-evolve), verify exact numerical accuracy, and give me the speedup proof link and kernel.py download.`;
+      `Speed up this PyTorch function on GPU with RSI Library (kernel-evolve on L4) and return the speedup proof + kernel.py.`;
     $("chat-ex-3").textContent =
-      `Use RSI Library to run Autoresearch on an L4 GPU until held-out error drops below 0.15, then show me the before/after error drop and winning train.py diff.`;
+      `Run Autoresearch on L4 with RSI Library until error drops below 0.15 and show the diff + proof link.`;
 
     if (state.activeCurlLoop === "predict") {
       const sampleJob = (state.activeJob && state.activeJob.predict_url)
         ? state.activeJob.predict_url
-        : `${origin}/v1/models/<YOUR_JOB_ID>/predict`;
+        : `${origin}/v1/models/<JOB_ID>/predict`;
       $("curl-snippet").textContent =
         `curl -X POST ${sampleJob} \\\n` +
         `  -H "Authorization: Bearer ${key}" \\\n` +
@@ -1336,6 +1288,7 @@
 
     const bodies = {
       "selfplay-sft": { loop: "selfplay-sft", gpu: "L4", max_trials: 2, epochs: 6, budget_usd: 1.0 },
+      "rlvr-grpo": { loop: "rlvr-grpo", gpu: "L4", max_trials: 1, steps: 6, budget_usd: 1.0 },
       "kernel-evolve": { loop: "kernel-evolve", gpu: "L4", max_trials: 2, budget_usd: 0.5 },
       autoresearch: { loop: "autoresearch", gpu: "L4", time_budget_sec: 15, max_trials: 2, budget_usd: 0.5 },
     };
@@ -1348,7 +1301,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Tab 3: My Models, Credits & Live Engine Evolution
+  // Tab 3: My Models, Credits & Evolution
   // -------------------------------------------------------------------------
 
   function updateUsageUI(usage) {
@@ -1363,10 +1316,10 @@
     const grid = $("packs-grid");
     grid.innerHTML = "";
     $("billing-mode-note").textContent = billingEnabled
-      ? "One-time Stripe Checkout top-up. Credits never expire and cover cloud GPUs + hosted model calls."
+      ? "One-time Stripe Checkout. Credits never expire."
       : mode === "demo"
-      ? "Test billing mode: click any pack to add instant test compute credits."
-      : "Stripe Checkout is not configured yet on this server.";
+      ? "Test mode: click any pack to add instant test credits."
+      : "Stripe Checkout not configured yet.";
 
     for (const p of packs || []) {
       const card = document.createElement("div");
@@ -1379,7 +1332,7 @@
       price.textContent = `$${p.price_usd.toFixed(0)}`;
       const credit = document.createElement("div");
       credit.className = "pack-credit";
-      credit.textContent = `$${p.credit_usd.toFixed(0)} compute credit`;
+      credit.textContent = `$${p.credit_usd.toFixed(0)} credit`;
       const desc = document.createElement("p");
       desc.className = "pack-desc";
       desc.textContent = p.description;
@@ -1388,7 +1341,7 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = p.id === "builder" ? "btn primary small" : "btn secondary small";
-      btn.textContent = billingEnabled ? `Buy ${p.name}` : `Add ${p.name} (Test)`;
+      btn.textContent = billingEnabled ? `Buy ${p.name}` : `Add ${p.name}`;
       btn.addEventListener("click", () => startCheckout(p.id, btn));
       card.append(top, btn);
       grid.appendChild(card);
@@ -1407,7 +1360,7 @@
         return;
       }
       if (res.usage) updateUsageUI(res.usage);
-      msg.textContent = `Added $${res.pack.credit_usd.toFixed(0)} compute credit to your workspace.`;
+      msg.textContent = `Added $${res.pack.credit_usd.toFixed(0)} credit.`;
       await loadBilling();
     } catch (err) {
       msg.textContent = err.message || "Checkout failed.";
@@ -1420,7 +1373,7 @@
     const info = state.catalog || state.publicInfo;
     if (info) renderPacks(info.credit_packs, Boolean(info.stripe_enabled), info.mode);
     if (!state.apiKey) {
-      $("b-workspace").textContent = "Click Start on any goal to get your instant $1.00 free workspace.";
+      $("b-workspace").textContent = "Run any model to create a free $1.00 workspace.";
       $("payments-list").innerHTML = `<p class="muted small-text">No payments yet.</p>`;
       return;
     }
@@ -1432,7 +1385,7 @@
       const list = $("payments-list");
       list.innerHTML = "";
       if (!data.payments || !data.payments.length) {
-        list.innerHTML = `<p class="muted small-text">No credit top-ups yet.</p>`;
+        list.innerHTML = `<p class="muted small-text">No payments yet.</p>`;
         return;
       }
       for (const pay of data.payments) {
@@ -1455,18 +1408,16 @@
     try {
       const evo = await api("/public/evolution", { auth: false });
       $("evo-gen").textContent = `Gen v${evo.active_generation || 1}`;
-      $("evo-bench").textContent = evo.active_benchmark_score > 0
-        ? `${Math.round(evo.active_benchmark_score * 100)}%`
-        : "Baseline";
+      $("evo-bench").textContent = evo.active_benchmark_score > 0 ? `${Math.round(evo.active_benchmark_score * 100)}%` : "Baseline";
       $("evo-playbooks").textContent = String(evo.strategies_count || 0);
       $("evo-queue").textContent = `${evo.pending_trajectories || 0} / ${evo.auto_evolve_every || 5}`;
 
       const badge = $("evo-badge");
       badge.hidden = false;
-      const benchPct = evo.active_benchmark_score > 0
-        ? ` · ${Math.round(evo.active_benchmark_score * 100)}% Meta-Bench`
+      const detail = evo.active_benchmark_score > 0
+        ? ` · ${Math.round(evo.active_benchmark_score * 100)}%`
         : ` · ${evo.strategies_count || 0} Playbooks`;
-      badge.textContent = `Engine Gen v${evo.active_generation || 1}${benchPct}`;
+      badge.textContent = `Gen v${evo.active_generation || 1}${detail}`;
 
       const pbList = $("evo-playbooks-list");
       pbList.innerHTML = "";
@@ -1486,9 +1437,8 @@
         meta.append(loopPill, title);
         const desc = document.createElement("span");
         desc.className = "muted small-text";
-        desc.textContent = pb.pattern.slice(0, 145);
+        desc.textContent = pb.pattern.slice(0, 120);
         main.append(meta, desc);
-
         const stat = document.createElement("span");
         stat.className = "pill live mono";
         stat.textContent = `${Math.round((pb.win_rate || 0) * 100)}% (${pb.wins}W/${pb.losses}L)`;
@@ -1514,9 +1464,8 @@
         meta.append(title, st);
         const notes = document.createElement("span");
         notes.className = "muted small-text";
-        notes.textContent = g.notes || "";
+        notes.textContent = (g.notes || "").slice(0, 120);
         main.append(meta, notes);
-
         const score = document.createElement("span");
         score.className = "mono small-text";
         score.textContent = g.benchmark_candidate > 0
@@ -1538,9 +1487,9 @@
         title.textContent = `${loopLabel(tr.loop)}: ${tr.title}`;
         const desc = document.createElement("span");
         desc.className = "muted small-text";
-        desc.textContent = tr.pattern.slice(0, 145);
+        desc.textContent = tr.pattern.slice(0, 120);
         main.append(title, desc);
-        row.append(main);
+        row.appendChild(main);
         trapsList.appendChild(row);
       }
     } catch {
@@ -1551,14 +1500,14 @@
   async function loadRuns() {
     const list = $("runs-list");
     if (!state.apiKey) {
-      list.innerHTML = `<p class="muted small-text">Run any improvement on the Improve tab to see your trained models, hosted endpoints, and downloads here.</p>`;
+      list.innerHTML = `<p class="muted small-text">Run any model in the Gallery to see your saved models here.</p>`;
       return;
     }
     try {
       const data = await api("/v1/jobs?limit=30");
       list.innerHTML = "";
       if (!data.jobs || !data.jobs.length) {
-        list.innerHTML = `<p class="muted small-text">No models or runs yet.</p>`;
+        list.innerHTML = `<p class="muted small-text">No runs yet.</p>`;
         return;
       }
       for (const j of data.jobs) {
@@ -1584,7 +1533,7 @@
         }
         const sPill = document.createElement("span");
         sPill.className = `pill ${j.state === "succeeded" && res.accepted ? "live" : j.state === "failed" ? "err" : ""}`;
-        sPill.textContent = j.state === "succeeded" ? (res.accepted ? "verified winner" : "completed") : j.state;
+        sPill.textContent = j.state === "succeeded" ? (res.accepted ? "winner" : "done") : j.state;
         meta.appendChild(sPill);
 
         const sub = document.createElement("span");
@@ -1595,7 +1544,7 @@
         const metricStr = typeof bVal === "number" && typeof cVal === "number"
           ? `${formatMetric(bVal, mName)} → ${formatMetric(cVal, mName)}`
           : j.id;
-        const gpuStr = res.gpu_seconds_total ? ` · ${res.gpu_seconds_total}s GPU` : "";
+        const gpuStr = res.gpu_seconds_total ? ` · ${res.gpu_seconds_total}s` : "";
         const costStr = j.usage && j.usage.spent_microusd ? ` · ${usd(j.usage.spent_microusd)}` : "";
         sub.textContent = `${metricStr}${gpuStr}${costStr}`;
         main.append(meta, sub);
@@ -1606,7 +1555,7 @@
         const openBtn = document.createElement("button");
         openBtn.type = "button";
         openBtn.className = j.predict_url ? "btn primary small" : "btn secondary small";
-        openBtn.textContent = j.predict_url ? "Test Live" : "Inspect";
+        openBtn.textContent = j.predict_url ? "Test Live" : "Open";
         openBtn.addEventListener("click", async () => {
           const full = await api(`/v1/jobs/${j.id}`);
           switchTab("loops");
@@ -1620,7 +1569,7 @@
           const dlBtn = document.createElement("button");
           dlBtn.type = "button";
           dlBtn.className = "btn secondary small";
-          dlBtn.textContent = res.checkpoint_id ? "Weights .zip" : "Download";
+          dlBtn.textContent = res.checkpoint_id ? "Weights" : "Code";
           dlBtn.addEventListener("click", () => triggerAuthenticatedDownload(j.download_url, res.download_filename || "winner.py"));
           actions.appendChild(dlBtn);
         }
@@ -1650,7 +1599,7 @@
     $("main-nav").hidden = true;
     $("share-view").hidden = false;
     const card = $("share-card");
-    card.textContent = "Loading verified experiment proof...";
+    card.textContent = "Loading proof...";
     try {
       const data = await api(`/v1/share/${shareId}`, { auth: false });
       const res = data.result || {};
@@ -1663,8 +1612,8 @@
 
       $("share-title").textContent = `${loopLabel(data.loop || res.method)} Proof`;
       $("share-sub").textContent = isDl
-        ? `${res.gpu_name || data.gpu || "Cloud GPU"} · ${res.gpu_seconds_total || 0}s GPU compute · ${data.goal || "Verified deep-learning RSI run"}`
-        : "Verified holdout prompt improvement";
+        ? `${res.gpu_name || data.gpu || "Cloud GPU"} · ${res.gpu_seconds_total || 0}s`
+        : "Verified holdout result";
 
       card.innerHTML = "";
       const banner = document.createElement("div");
@@ -1672,10 +1621,10 @@
       banner.innerHTML = `
         <div class="verdict-top">
           <div class="btn-row">
-            <span class="pill ${verdict === "improved" ? "live" : verdict === "promising" ? "demo" : ""}">${verdict === "improved" ? "Verified Winner!" : "Completed"}</span>
+            <span class="pill ${verdict === "improved" ? "live" : verdict === "promising" ? "demo" : ""}">${verdict === "improved" ? "Verified Winner" : "Completed"}</span>
             ${isDl && res.gpu_name ? `<span class="pill gpu">${res.gpu_name} · ${res.gpu_seconds_total || 0}s</span>` : ""}
           </div>
-          <span class="mono muted small-text">${data.usage && data.usage.spent_microusd ? "Cost: " + usd(data.usage.spent_microusd) : ""}</span>
+          <span class="mono muted small-text">${data.usage && data.usage.spent_microusd ? usd(data.usage.spent_microusd) : ""}</span>
         </div>
         <div class="score-hero">
           <div class="score-col"><span class="score-label">Before</span><strong>${formatMetric(baseMetric, metricName)}</strong></div>
@@ -1696,14 +1645,14 @@
         dlBtn.href = shareDlUrl;
         dlBtn.className = "btn primary";
         dlBtn.textContent = res.checkpoint_id
-          ? `Download Trained Weights .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "LoRA"})`
-          : `Download Verified ${res.download_filename || "winner.py"}`;
+          ? `Download Weights .zip (${res.artifact_bytes ? (res.artifact_bytes / 1e6).toFixed(1) + " MB" : "LoRA"})`
+          : `Download ${res.download_filename || "winner.py"}`;
         actions.appendChild(dlBtn);
         card.appendChild(actions);
       }
 
       const curveCard = document.createElement("div");
-      curveCard.className = "curve-card";
+      curveCard.className = "curve-card mt-12";
       const curveWrap = document.createElement("div");
       curveWrap.className = "curve-svg-wrap";
       if (renderCurve(curveWrap, { baseline: baseMetric, points: res.trials || [], metricName, direction, target: data.target_score })) {
@@ -1715,7 +1664,7 @@
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = "Load Trained Model (Python PEFT)";
+        h3.textContent = "Load Trained Model";
         const pre = document.createElement("pre");
         pre.className = "code-box";
         pre.textContent = loraSnippetText(res.base_model || data.base_model || "Qwen/Qwen2.5-0.5B-Instruct", res.download_filename || `${res.checkpoint_id}.zip`);
@@ -1725,7 +1674,7 @@
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = res.download_filename ? `Winning ${res.download_filename}` : "Winning Prompt";
+        h3.textContent = res.download_filename || "Winning Prompt";
         const pre = document.createElement("pre");
         pre.className = "code-box";
         pre.textContent = res.winner_code || res.winner.text;
@@ -1738,7 +1687,7 @@
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = "Before → After Diff";
+        h3.textContent = "Diff";
         const pre = document.createElement("pre");
         pre.className = "diff-box";
         renderDiff(pre, diffText);
@@ -1750,7 +1699,7 @@
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
-        h3.textContent = "Unseen Cases Fixed";
+        h3.textContent = "Cases Fixed";
         const wrap = document.createElement("div");
         wrap.className = "case-cards";
         renderCaseCards(wrap, res.fixed_cases);
@@ -1758,7 +1707,7 @@
         card.appendChild(blk);
       }
     } catch (err) {
-      card.innerHTML = `<p class="error-text">${err.message || "Shared proof not found."}</p>`;
+      card.innerHTML = `<p class="error-text">${err.message || "Proof not found."}</p>`;
     }
   }
 
@@ -1776,7 +1725,7 @@
     } catch (err) {
       if (err.status === 401) {
         setApiKey("");
-        showBanner("Saved API key was invalid. Click Start to create a fresh free workspace.", "warn");
+        showBanner("Saved key invalid. Press Run to create a fresh free workspace.", "warn");
       }
     }
   }
@@ -1785,18 +1734,28 @@
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
-    document.querySelectorAll("#goal-cards .loop-card").forEach((btn) => {
-      btn.addEventListener("click", () => selectGoal(btn.dataset.goal));
+
+    // Gallery filter chips
+    document.querySelectorAll("#gallery-filters .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const filter = btn.dataset.filter;
+        document.querySelectorAll("#gallery-filters .chip").forEach((c) => c.classList.toggle("active", c === btn));
+        document.querySelectorAll("#model-gallery .gallery-card").forEach((card) => {
+          card.hidden = filter !== "all" && card.dataset.cat !== filter;
+        });
+      });
     });
-    document.querySelectorAll(".switch-btn").forEach((btn) => {
-      btn.addEventListener("click", () => loadSpecialistStarter(btn.dataset.spMode));
+
+    // Clickable Gallery model cards
+    document.querySelectorAll("#model-gallery .gallery-card").forEach((btn) => {
+      btn.addEventListener("click", () => selectModel(btn.dataset.model, { scroll: true }));
     });
 
     $("add-example-btn").addEventListener("click", () => {
       addExampleRow("", "");
       state.customExamplesDirty = true;
     });
-    $("reset-examples-btn").addEventListener("click", () => loadSpecialistStarter(state.specialistMode));
+    $("reset-examples-btn").addEventListener("click", () => loadModelStarter(state.activeModel));
 
     document.querySelectorAll("#panel-prompt .chip[data-preset]").forEach((btn) => {
       btn.addEventListener("click", () => loadPromptPreset(btn.dataset.preset));
@@ -1807,13 +1766,13 @@
       state.autoDraftOnRun = true;
       $("cases-badge").textContent = "Auto";
       $("cases-badge").className = "inline-badge auto";
-      $("cases-hint").textContent = "Fresh unseen tests will be generated automatically when you click Start.";
+      $("cases-hint").textContent = "Tests will auto-generate on Run.";
     });
     $("prompt-input").addEventListener("input", () => {
       state.autoDraftOnRun = true;
       $("cases-badge").textContent = "Auto";
       $("cases-badge").className = "inline-badge auto";
-      $("cases-hint").textContent = "Edited prompt — fresh unseen tests will be generated automatically on Start.";
+      $("cases-hint").textContent = "Tests will auto-generate on Run.";
     });
 
     $("gpu-tier-select").addEventListener("change", updateCostEstimate);
@@ -1828,7 +1787,7 @@
 
     $("draft-btn").addEventListener("click", async () => {
       const status = $("draft-status");
-      status.textContent = "Creating test cases...";
+      status.textContent = "Drafting...";
       try {
         await ensureApiKey();
         const drafted = await api("/v1/draft-tests", {
@@ -1844,7 +1803,7 @@
         state.promptScoring = drafted.scoring || {};
         state.autoDraftOnRun = false;
         updateUsageUI(drafted.usage);
-        status.textContent = `Drafted ${hoList.length} unseen test cases.`;
+        status.textContent = `Drafted ${hoList.length} tests.`;
       } catch (err) {
         status.textContent = err.message;
       }
@@ -1871,8 +1830,8 @@
       const url = $("copy-share-btn").dataset.shareUrl;
       if (!url) return;
       await navigator.clipboard.writeText(url);
-      $("copy-share-btn").textContent = "Proof link copied!";
-      setTimeout(() => { $("copy-share-btn").textContent = "Share Proof Link"; }, 1600);
+      $("copy-share-btn").textContent = "Copied!";
+      setTimeout(() => { $("copy-share-btn").textContent = "Share Proof"; }, 1600);
     });
 
     $("balance-pill").addEventListener("click", () => switchTab("runs"));
@@ -1896,12 +1855,12 @@
       $("api-key-input").value = "";
       $("connect-bar").hidden = true;
       await refreshSession();
-      showBanner("Connected to existing workspace.", "ok");
+      showBanner("Workspace connected.", "ok");
     });
     $("disconnect-btn").addEventListener("click", () => {
       stopPolling();
       setApiKey("");
-      showBanner("Signed out of workspace.", "ok");
+      showBanner("Signed out.", "ok");
     });
 
     const createKeyHandler = async () => {
@@ -1955,20 +1914,20 @@
     const params = new URLSearchParams(window.location.search);
     const billingStatus = params.get("billing");
     if (billingStatus === "success") {
-      showBanner("Payment complete! Your compute credits are ready.", "ok");
+      showBanner("Credits added!", "ok");
       switchTab("runs");
     } else if (billingStatus === "cancelled") {
-      showBanner("Checkout was cancelled — no charge was made.", "warn");
+      showBanner("Checkout cancelled.", "warn");
     }
 
     try {
       const info = await api("/public/info", { auth: false });
       state.publicInfo = info;
       populateCatalog(info);
-      selectGoal("specialist");
+      selectModel("selfplay-sft");
       renderSnippets();
     } catch (err) {
-      showBanner(err.message || "Could not load server catalog.", "warn");
+      showBanner(err.message || "Could not load catalog.", "warn");
     }
 
     if (state.apiKey) {

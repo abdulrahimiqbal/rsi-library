@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Tell AI what to improve and watch it train itself on cloud GPUs until it provably wins. Train custom specialist models, speed up GPU code 20x, and test your winners live.">
-  <title>RSI Library — Tell AI What to Improve. Watch It Train Itself.</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111520'/%3E%3Cpath d='M7 22l6-12 5 7 7-10' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <meta name="description" content="Pick a self-improving AI model, click Run, and watch it train itself on cloud GPUs until it provably wins.">
+  <title>RSI Library — Self-Improving AI Gallery</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M7 22l6-12 5 7 7-10' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for AI assistants">
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
@@ -21,19 +21,19 @@
           <span>RSI <strong>Library</strong></span>
         </a>
         <span id="gpu-badge" class="pill" hidden></span>
-        <button id="evo-badge" type="button" class="pill evo-pill" hidden title="See how RSI Library gets smarter with every GPU run"></button>
+        <button id="evo-badge" type="button" class="pill evo-pill" hidden title="Live platform self-improvement"></button>
       </div>
 
       <nav id="main-nav" class="tabs" aria-label="Primary">
-        <button type="button" class="tab active" data-tab="loops">Improve</button>
-        <button type="button" class="tab" data-tab="connect">Use in Chat &amp; Apps</button>
+        <button type="button" class="tab active" data-tab="loops">Gallery</button>
+        <button type="button" class="tab" data-tab="connect">Chat &amp; API</button>
         <button type="button" class="tab" data-tab="runs">My Models &amp; Credits</button>
       </nav>
 
       <div class="header-right">
         <button id="balance-pill" type="button" class="balance-pill" hidden>
           <span id="balance-text">$1.00</span>
-          <span class="plus">+ Credits</span>
+          <span class="plus">+ Add</span>
         </button>
         <button id="connect-toggle-btn" type="button" class="btn ghost small">Use key</button>
         <button id="disconnect-btn" type="button" class="btn ghost small" hidden>Sign out</button>
@@ -47,7 +47,7 @@
     <!-- Collapsible "Paste existing key" bar -->
     <div id="connect-bar" class="card compact-bar" hidden>
       <form id="connect-form" class="inline-form" autocomplete="off">
-        <input id="api-key-input" type="password" placeholder="Paste your existing API key (rsi_...)" spellcheck="false" autocomplete="off" required>
+        <input id="api-key-input" type="password" placeholder="Paste API key (rsi_...)" spellcheck="false" autocomplete="off" required>
         <button type="submit" class="btn primary small">Connect</button>
         <button id="connect-cancel-btn" type="button" class="btn ghost small">Cancel</button>
       </form>
@@ -57,11 +57,11 @@
     <section id="share-view" class="share-view" hidden>
       <div class="share-head">
         <div>
-          <p class="eyebrow">Verified Self-Improvement Proof</p>
-          <h1 id="share-title">Experiment Proof</h1>
+          <p class="eyebrow">Verified Proof</p>
+          <h1 id="share-title">Experiment Result</h1>
           <p id="share-sub" class="muted small-text"></p>
         </div>
-        <a href="/" class="btn primary">Try it free on your own task &rarr;</a>
+        <a href="/" class="btn primary">Try it free &rarr;</a>
       </div>
       <div id="share-card" class="card"></div>
     </section>
@@ -70,200 +70,228 @@
     <div id="workspace-app">
 
       <!-- ================================================================ -->
-      <!-- TAB 1: IMPROVE (Beginner-First Goal Launcher + Live Playground)  -->
+      <!-- TAB 1: GALLERY (All 5 Self-Improvement Models + Clean Runner)    -->
       <!-- ================================================================ -->
       <section id="tab-loops" class="tab-panel">
         <header class="hero">
-          <h1>Tell AI what to improve. Watch it train itself until it wins.</h1>
-          <p class="hero-sub">No GPU setup. No ML degree. Pick a goal below, click start, and watch cloud GPUs run real training loops until your AI provably beats baseline &mdash; then test your new model live.</p>
+          <div class="hero-row">
+            <div>
+              <h1>Self-improving AI, one click away.</h1>
+              <p class="hero-sub">Pick a model below, press Run, and watch it train itself on cloud GPUs.</p>
+            </div>
+            <div class="filter-bar" id="gallery-filters" role="group" aria-label="Filter models">
+              <button type="button" class="chip active" data-filter="all">All (5)</button>
+              <button type="button" class="chip" data-filter="train">Train AI</button>
+              <button type="button" class="chip" data-filter="code">Speed &amp; Models</button>
+              <button type="button" class="chip" data-filter="prompt">No GPU</button>
+            </div>
+          </div>
 
-          <!-- 4 Plain-English Goal Cards -->
-          <div id="goal-cards" class="loop-grid" role="radiogroup" aria-label="Choose what to improve">
-            <button type="button" class="loop-card active" data-goal="specialist">
-              <div class="loop-card-head">
-                <strong>Train a Specialist AI</strong>
-                <span class="metric-tag up">0% &rarr; 100%</span>
+          <!-- Clickable Gallery of ALL 5 Self-Improvement Models -->
+          <div id="model-gallery" class="gallery-grid" role="radiogroup" aria-label="Self-improvement models">
+            <button type="button" class="gallery-card active" data-model="selfplay-sft" data-cat="train">
+              <div class="g-top">
+                <span class="g-tag gpu">GPU &middot; LoRA</span>
+                <span class="g-proof up">0% &rarr; 100%</span>
               </div>
-              <p>Give a few <em>Input &rarr; Answer</em> examples. Watch a tiny custom AI train itself on GPU, then test &amp; call it via API.</p>
-              <span class="loop-out">Includes live playground + hosted API</span>
+              <h3>Specialist Classifier</h3>
+              <p>Train a custom AI from 6 examples. Test it live or call via API.</p>
+              <div class="g-foot">
+                <span class="muted">~30s &middot; ~$0.02</span>
+                <span class="g-cta">Select &rarr;</span>
+              </div>
             </button>
 
-            <button type="button" class="loop-card" data-goal="speedup">
-              <div class="loop-card-head">
-                <strong>Make Code 20x Faster</strong>
-                <span class="metric-tag up">Up to 24x</span>
+            <button type="button" class="gallery-card" data-model="rlvr-grpo" data-cat="train">
+              <div class="g-top">
+                <span class="g-tag gpu">GPU &middot; RLVR</span>
+                <span class="g-proof up">0% &rarr; 56%+</span>
               </div>
-              <p>Automatically rewrite slow PyTorch/math functions into fused GPU kernels verified for exact numerical accuracy.</p>
-              <span class="loop-out">Output: verified <code>kernel.py</code></span>
+              <h3>Structured JSON AI</h3>
+              <p>RL-finetune real model weights to output strict custom JSON.</p>
+              <div class="g-foot">
+                <span class="muted">~60s &middot; ~$0.04</span>
+                <span class="g-cta">Select &rarr;</span>
+              </div>
             </button>
 
-            <button type="button" class="loop-card" data-goal="model">
-              <div class="loop-card-head">
-                <strong>Auto-Improve an AI Model</strong>
-                <span class="metric-tag down">-97% error</span>
+            <button type="button" class="gallery-card" data-model="kernel-evolve" data-cat="code">
+              <div class="g-top">
+                <span class="g-tag gpu">GPU &middot; Triton</span>
+                <span class="g-proof up">23.8x faster</span>
               </div>
-              <p>Let AI autonomously redesign &amp; retrain a neural network on GPU until held-out error plummets.</p>
-              <span class="loop-out">Output: winning <code>train.py</code></span>
+              <h3>GPU Code Accelerator</h3>
+              <p>Auto-fuse slow PyTorch ops into verified Triton kernels.</p>
+              <div class="g-foot">
+                <span class="muted">~15s &middot; ~$0.01</span>
+                <span class="g-cta">Select &rarr;</span>
+              </div>
             </button>
 
-            <button type="button" class="loop-card" data-goal="prompt">
-              <div class="loop-card-head">
-                <strong>Upgrade a Prompt</strong>
-                <span class="metric-tag neutral">Instant &middot; No GPU</span>
+            <button type="button" class="gallery-card" data-model="autoresearch" data-cat="code">
+              <div class="g-top">
+                <span class="g-tag gpu">GPU &middot; PyTorch</span>
+                <span class="g-proof down">-97% error</span>
               </div>
-              <p>Test and rewrite any system prompt or agent instruction until it stops making mistakes on unseen cases.</p>
-              <span class="loop-out">Output: proven prompt + live test</span>
+              <h3>Auto-Researcher</h3>
+              <p>Autonomously evolve neural network code to minimize loss.</p>
+              <div class="g-foot">
+                <span class="muted">~30s &middot; ~$0.02</span>
+                <span class="g-cta">Select &rarr;</span>
+              </div>
+            </button>
+
+            <button type="button" class="gallery-card" data-model="prompt" data-cat="prompt">
+              <div class="g-top">
+                <span class="g-tag neutral">Instant &middot; No GPU</span>
+                <span class="g-proof up">+40 pts</span>
+              </div>
+              <h3>Prompt Upgrader</h3>
+              <p>Rewrite instructions until they pass unseen test cases.</p>
+              <div class="g-foot">
+                <span class="muted">~5s &middot; ~$0.01</span>
+                <span class="g-cta">Select &rarr;</span>
+              </div>
             </button>
           </div>
         </header>
 
-        <div class="split-grid">
-          <!-- Left: Ultra-Simple 2-Step Launcher -->
+        <!-- Clean Focused Runner & Live Results -->
+        <div id="runner-workspace" class="split-grid">
+          <!-- Left: Minimal Runner -->
           <form id="launch-form" class="card composer">
+            <div class="runner-head">
+              <div>
+                <h2 id="runner-title">Specialist Classifier</h2>
+                <p id="runner-sub" class="muted small-text">Ready with demo data &mdash; press Run or edit below.</p>
+              </div>
+              <span id="cost-estimate" class="pill mono">~$0.02</span>
+            </div>
 
-            <!-- GOAL 1: Train a Specialist AI (Visual Input -> Answer Table!) -->
+            <!-- Panel A: Specialist AI (Self-Play Labels or RLVR JSON) -->
             <div id="panel-specialist" class="mode-panel">
-              <div class="step-block">
-                <div class="label-row">
-                  <label for="sp-instruction"><span class="step-num">1</span> What should your custom AI do?</label>
-                  <div class="pill-switch" role="group" aria-label="Output format">
-                    <button type="button" class="switch-btn active" data-sp-mode="selfplay-sft">Simple Labels</button>
-                    <button type="button" class="switch-btn" data-sp-mode="rlvr-grpo">Structured JSON</button>
-                  </div>
-                </div>
-                <input id="sp-instruction" type="text" placeholder="e.g. Sort each customer message into its exact internal routing code">
+              <div class="field">
+                <label for="sp-instruction">Instruction</label>
+                <input id="sp-instruction" type="text" placeholder="What should your AI output?">
               </div>
 
-              <div class="step-block mt-12">
+              <div class="field mt-10">
                 <div class="label-row">
-                  <label><span class="step-num">2</span> Teach it with a few examples</label>
+                  <label>Examples</label>
                   <div class="btn-row">
-                    <button id="add-example-btn" type="button" class="btn ghost small">+ Add row</button>
-                    <button id="reset-examples-btn" type="button" class="btn ghost small">Reset demo</button>
+                    <button id="add-example-btn" type="button" class="btn ghost small">+ Row</button>
+                    <button id="reset-examples-btn" type="button" class="btn ghost small">Reset</button>
                   </div>
                 </div>
                 <div class="examples-head">
-                  <span>Example input</span>
-                  <span>Right answer</span>
+                  <span>Input</span>
+                  <span>Answer</span>
                   <span></span>
                 </div>
                 <div id="examples-table" class="examples-table"></div>
-                <p id="examples-hint" class="hint">Pre-loaded with a working demo &mdash; click Start right away, or edit rows with your own data.</p>
               </div>
             </div>
 
-            <!-- GOAL 2: Speed Up Code 20x -->
+            <!-- Panel B: GPU Code Accelerator -->
             <div id="panel-speedup" class="mode-panel" hidden>
-              <div class="starter-banner">
-                <div class="label-row">
-                  <strong>Demo Ready: RMSNorm + SiLU Neural Layer</strong>
-                  <span class="pill gpu">Cloud GPU</span>
-                </div>
-                <p class="muted small-text mt-6">Click Start to benchmark this PyTorch op on an NVIDIA GPU and watch RSI Library automatically fuse it into a verified Triton kernel up to 20x+ faster.</p>
+              <div class="starter-pill-box">
+                <strong>Starter loaded:</strong> RMSNorm + SiLU PyTorch op &rarr; fused Triton kernel
               </div>
-              <div class="step-block mt-12">
-                <label for="ke-goal"><span class="step-num">1</span> What should it optimize for? <span class="muted">(plain English)</span></label>
-                <input id="ke-goal" type="text" placeholder="e.g. Fuse RMSNorm + SiLU into a single-pass GPU kernel passing exact accuracy checks">
+              <div class="field mt-10">
+                <label for="ke-goal">Goal</label>
+                <input id="ke-goal" type="text" placeholder="Fuse into a fast GPU kernel">
               </div>
               <details class="drawer mt-10">
-                <summary><span>View or paste your own Python / PyTorch function</span><span class="muted small-text">Optional</span></summary>
+                <summary><span>Edit Python function</span><span class="muted small-text">Optional</span></summary>
                 <div class="drawer-body">
                   <div class="field">
-                    <label for="ke-ref">Reference function (<code>def reference_op(x)</code>)</label>
-                    <textarea id="ke-ref" rows="6" spellcheck="false"></textarea>
+                    <label for="ke-ref">Reference (<code>reference_op</code>)</label>
+                    <textarea id="ke-ref" rows="5" spellcheck="false"></textarea>
                   </div>
                   <div class="field">
-                    <label for="ke-cand">Starting code (<code>def candidate_op(x)</code>)</label>
+                    <label for="ke-cand">Candidate (<code>candidate_op</code>)</label>
                     <textarea id="ke-cand" rows="5" spellcheck="false"></textarea>
                   </div>
                 </div>
               </details>
             </div>
 
-            <!-- GOAL 3: Auto-Improve an AI Model -->
+            <!-- Panel C: Auto-Researcher -->
             <div id="panel-model" class="mode-panel" hidden>
-              <div class="starter-banner">
-                <div class="label-row">
-                  <strong>Demo Ready: Mini Transformer Language Model</strong>
-                  <span class="pill gpu">Cloud GPU</span>
-                </div>
-                <p class="muted small-text mt-6">Click Start to train the baseline model on an NVIDIA GPU, then watch RSI Library autonomously upgrade its optimizer, architecture, and schedule until held-out error drops by 95%+.</p>
+              <div class="starter-pill-box">
+                <strong>Starter loaded:</strong> Mini Transformer (<code>train.py</code>) on GPU
               </div>
-              <div class="step-block mt-12">
-                <label for="ar-goal"><span class="step-num">1</span> Goal for the AI researcher <span class="muted">(plain English)</span></label>
-                <input id="ar-goal" type="text" placeholder="e.g. Minimize validation error as fast as possible within the time budget">
+              <div class="field mt-10">
+                <label for="ar-goal">Goal</label>
+                <input id="ar-goal" type="text" placeholder="Minimize validation error">
               </div>
               <details class="drawer mt-10">
-                <summary><span>View or paste your own PyTorch <code>train.py</code></span><span class="muted small-text">Optional</span></summary>
+                <summary><span>Edit <code>train.py</code></span><span class="muted small-text">Optional</span></summary>
                 <div class="drawer-body">
-                  <textarea id="ar-code" rows="9" spellcheck="false"></textarea>
+                  <textarea id="ar-code" rows="8" spellcheck="false"></textarea>
                   <div class="field">
-                    <label for="ar-budget-sec">Training time per round (seconds)</label>
+                    <label for="ar-budget-sec">Seconds per round</label>
                     <input id="ar-budget-sec" type="number" min="8" max="120" step="2" value="15">
                   </div>
                 </div>
               </details>
             </div>
 
-            <!-- GOAL 4: Upgrade a Prompt (Instant, No GPU) -->
+            <!-- Panel D: Prompt Upgrader -->
             <div id="panel-prompt" class="mode-panel" hidden>
               <div class="example-bar tight-bar">
-                <span class="muted small-text">Try an example:</span>
                 <button type="button" class="chip active" data-preset="router">Ticket router</button>
                 <button type="button" class="chip" data-preset="rubric">Short replies</button>
                 <button type="button" class="chip" data-preset="json">JSON extractor</button>
-                <button type="button" class="chip ghost-chip" id="blank-prompt-btn">Write my own</button>
+                <button type="button" class="chip ghost-chip" id="blank-prompt-btn">Blank</button>
               </div>
-              <div class="step-block mt-10">
-                <label for="prompt-input"><span class="step-num">1</span> Your current prompt or instructions</label>
-                <textarea id="prompt-input" rows="4" spellcheck="false" placeholder="Paste the prompt you want to improve..."></textarea>
+              <div class="field mt-10">
+                <label for="prompt-input">Prompt</label>
+                <textarea id="prompt-input" rows="4" spellcheck="false" placeholder="Paste your prompt..."></textarea>
               </div>
-              <div class="step-block mt-10">
-                <label for="prompt-goal"><span class="step-num">2</span> What should improve? <span class="muted">(plain English)</span></label>
-                <input id="prompt-goal" type="text" placeholder="e.g. Stop misrouting login issues that mention billing words">
+              <div class="field mt-10">
+                <label for="prompt-goal">Goal</label>
+                <input id="prompt-goal" type="text" placeholder="What should improve?">
                 <p class="hint">
                   <span id="cases-badge" class="inline-badge">Ready</span>
-                  <span id="cases-hint">Example tests loaded. Edit your prompt to auto-create fresh tests on Start.</span>
+                  <span id="cases-hint">Demo tests loaded.</span>
                 </p>
               </div>
             </div>
 
-            <!-- Primary One-Click Action Area -->
+            <!-- One Primary CTA -->
             <div class="launch-footer">
-              <button id="run-btn" type="submit" class="btn primary large full-width">Train My AI Free (Cloud GPU) &rarr;</button>
-              <div class="launch-reassure">
-                <span id="launch-sub">Uses your free $1.00 trial credit &middot; Auto-selects NVIDIA L4 &middot; ~30 seconds</span>
-                <span id="cost-estimate" class="mono muted"></span>
-              </div>
+              <button id="run-btn" type="submit" class="btn primary large full-width">Run Free on Cloud GPU &rarr;</button>
+              <span id="launch-sub" class="hint no-margin">Uses your free $1.00 credit &middot; No card needed</span>
               <p id="form-error" class="error-text" hidden role="alert"></p>
             </div>
 
-            <!-- All ML / Pro Knobs Cleanly Tucked Away -->
+            <!-- Advanced Settings Tucked Cleanly Away -->
             <details class="drawer" id="advanced-drawer">
               <summary>
-                <span>Advanced: GPU tier, stop target, raw data &amp; privacy</span>
+                <span>Advanced</span>
                 <span id="adv-summary-tag" class="muted small-text">Auto (L4)</span>
               </summary>
               <div class="drawer-body">
                 <div id="adv-gpu-grid" class="adv-grid">
                   <div class="field">
-                    <label for="gpu-tier-select">Cloud GPU</label>
+                    <label for="gpu-tier-select">GPU</label>
                     <select id="gpu-tier-select"></select>
                   </div>
                   <div class="field">
-                    <label for="dl-trials">Max rounds</label>
+                    <label for="dl-trials">Rounds</label>
                     <input id="dl-trials" type="number" min="1" max="15" step="1" value="2">
                   </div>
                   <div class="field">
-                    <label for="dl-budget">Spend cap ($)</label>
+                    <label for="dl-budget">Cap ($)</label>
                     <input id="dl-budget" type="number" min="0.1" max="100" step="0.25" value="1.00">
                   </div>
                 </div>
 
                 <div class="adv-grid two-col">
                   <div class="field">
-                    <label for="target-score-input">Stop early at target <span class="muted">(optional)</span></label>
-                    <input id="target-score-input" type="number" step="any" placeholder="e.g. 0.95 or 10">
+                    <label for="target-score-input">Stop target</label>
+                    <input id="target-score-input" type="number" step="any" placeholder="Optional">
                   </div>
                   <div class="field">
                     <label for="proposer-model-select">Proposer LLM</label>
@@ -271,27 +299,26 @@
                   </div>
                 </div>
 
-                <!-- Specialist Fine-tune Pro Settings -->
                 <div id="adv-finetune">
                   <div class="adv-grid two-col">
                     <div class="field">
-                      <label for="ft-base-model">Base Open Model (LoRA)</label>
+                      <label for="ft-base-model">Base model</label>
                       <select id="ft-base-model"></select>
                     </div>
                     <div class="field">
-                      <label for="ft-objective">Scoring check</label>
+                      <label for="ft-objective">Verifier</label>
                       <select id="ft-objective">
-                        <option value="normalized">Normalized text match</option>
-                        <option value="json">Structured JSON fields</option>
-                        <option value="number">Numeric match</option>
-                        <option value="exact">Exact match</option>
-                        <option value="rubric">Rubric checks</option>
+                        <option value="normalized">Text match</option>
+                        <option value="json">JSON fields</option>
+                        <option value="number">Number</option>
+                        <option value="exact">Exact</option>
+                        <option value="rubric">Rubric</option>
                       </select>
                     </div>
                   </div>
                   <div class="adv-grid mt-8">
                     <div id="ft-epochs-wrap" class="field">
-                      <label for="ft-epochs">SFT epochs</label>
+                      <label for="ft-epochs">Epochs</label>
                       <input id="ft-epochs" type="number" min="1" max="12" value="6">
                     </div>
                     <div id="ft-steps-wrap" class="field" hidden>
@@ -308,19 +335,18 @@
                     </div>
                   </div>
                   <div class="field mt-8">
-                    <label for="ft-scoring-json">Scoring config (JSON)</label>
+                    <label for="ft-scoring-json">Scoring JSON</label>
                     <input id="ft-scoring-json" type="text" value="{}">
                   </div>
                 </div>
 
-                <!-- Kernel Pro Settings -->
                 <div id="adv-kernel" class="adv-grid two-col" hidden>
                   <div class="field">
-                    <label for="ke-shapes">Tensor shapes (JSON)</label>
+                    <label for="ke-shapes">Shapes (JSON)</label>
                     <input id="ke-shapes" type="text" value="[[256,1024],[1024,2048],[2048,4096]]">
                   </div>
                   <div class="field">
-                    <label for="ke-dtype">Precision dtype</label>
+                    <label for="ke-dtype">Dtype</label>
                     <select id="ke-dtype">
                       <option value="float16">float16</option>
                       <option value="bfloat16">bfloat16</option>
@@ -329,7 +355,6 @@
                   </div>
                 </div>
 
-                <!-- Prompt Pro Settings -->
                 <div id="adv-prompt" hidden>
                   <div class="adv-grid">
                     <div class="field">
@@ -337,7 +362,7 @@
                       <select id="target-model-select"></select>
                     </div>
                     <div class="field">
-                      <label for="optimizer-select">Prompt Optimizer</label>
+                      <label for="optimizer-select">Optimizer</label>
                       <select id="optimizer-select"></select>
                     </div>
                     <div class="field">
@@ -351,70 +376,67 @@
                       <input id="prompt-trials" type="number" min="1" max="25" value="4">
                     </div>
                     <div class="field">
-                      <label for="prompt-budget">Spend cap ($)</label>
+                      <label for="prompt-budget">Cap ($)</label>
                       <input id="prompt-budget" type="number" min="0" max="50" step="0.05" value="0.25">
                     </div>
                   </div>
                   <div class="label-row mt-8">
-                    <span class="small-heading">Auto-generate test cases</span>
-                    <button id="draft-btn" type="button" class="btn secondary small">Draft tests</button>
+                    <span class="small-heading">Test cases</span>
+                    <button id="draft-btn" type="button" class="btn secondary small">Auto-draft</button>
                   </div>
                   <span id="draft-status" class="hint"></span>
                 </div>
 
-                <!-- Raw Holdout JSON (for power users) -->
                 <div id="adv-holdout" class="field">
-                  <label for="holdout-input">Unseen test split used to verify accuracy (JSON)</label>
+                  <label for="holdout-input">Unseen test split (JSON)</label>
                   <textarea id="holdout-input" rows="4" spellcheck="false"></textarea>
                 </div>
 
                 <label class="toggle-inline mt-6">
                   <input id="allow-learning-toggle" type="checkbox" checked>
-                  <span>Help RSI Library improve from anonymized run metrics (never stores private data; opt out anytime)</span>
+                  <span>Share anonymized run metrics to improve RSI Engine</span>
                 </label>
               </div>
             </details>
           </form>
 
-          <!-- Right: Live Narrated Console + Interactive "Test Your Trained AI" Playground -->
+          <!-- Right: Live Results & Interactive Playground -->
           <section class="card result-panel" aria-live="polite">
             <div id="result-empty" class="empty-box">
-              <div class="console-header-empty">
-                <span class="eyebrow">Live Results &amp; Playground</span>
-                <h2 id="empty-title">Watch your specialist AI go from 0% &rarr; 100%</h2>
-                <p id="empty-desc" class="muted small-text">Click Start on the left. We spin up a dedicated cloud GPU, test the untrained baseline, run recursive self-improvement rounds, and unlock a live test box so you can try your newly trained AI immediately.</p>
-              </div>
+              <p class="eyebrow">Live Preview</p>
+              <h2 id="empty-title">0% &rarr; 100% in ~30 seconds</h2>
+              <p id="empty-desc" class="muted small-text mt-6">Press Run to watch real GPU training live, then test your trained AI right here.</p>
               <div class="how-grid mt-14">
                 <div class="how-step">
                   <span class="how-num">1</span>
                   <div>
-                    <strong id="how-1-title">Measure baseline before training</strong>
-                    <p id="how-1-desc">Tests how the base AI scores on unseen examples before changing anything.</p>
+                    <strong id="how-1-title">Score baseline</strong>
+                    <p id="how-1-desc">Measure starting performance on unseen tests.</p>
                   </div>
                 </div>
                 <div class="how-step">
                   <span class="how-num">2</span>
                   <div>
-                    <strong id="how-2-title">Train, analyze mistakes &amp; repeat</strong>
-                    <p id="how-2-desc">Updates real neural weights on GPU, targets remaining errors, and keeps only verified wins.</p>
+                    <strong id="how-2-title">Self-improve on GPU</strong>
+                    <p id="how-2-desc">Train, fix mistakes, and keep only verified wins.</p>
                   </div>
                 </div>
                 <div class="how-step">
                   <span class="how-num">3</span>
                   <div>
-                    <strong id="how-3-title">Test live &amp; use anywhere via API</strong>
-                    <p id="how-3-desc">Type your own inputs right here to compare Before vs After, or copy a 1-line hosted API.</p>
+                    <strong id="how-3-title">Test live &amp; deploy</strong>
+                    <p id="how-3-desc">Compare Before vs After and copy your hosted API.</p>
                   </div>
                 </div>
               </div>
             </div>
 
             <div id="result-live" hidden>
-              <!-- Friendly Narrated Progress -->
+              <!-- Running State -->
               <div id="progress-box" class="progress-box" hidden>
                 <div class="progress-head">
                   <span class="spinner" aria-hidden="true"></span>
-                  <strong id="progress-title">Spinning up your cloud GPU...</strong>
+                  <strong id="progress-title">Starting cloud GPU...</strong>
                   <button id="cancel-btn" type="button" class="btn ghost small">Stop</button>
                 </div>
                 <p id="progress-sub" class="muted small-text mt-6"></p>
@@ -423,16 +445,16 @@
 
               <p id="run-error-box" class="error-text" hidden></p>
 
-              <!-- Live / Finished Metric Trajectory Chart -->
+              <!-- Improvement Curve -->
               <div id="curve-block" class="curve-card" hidden>
                 <div class="curve-head">
-                  <span id="curve-title" class="eyebrow no-margin">Improvement Curve</span>
+                  <span id="curve-title" class="eyebrow no-margin">Progress</span>
                   <span id="curve-meta" class="mono muted small-text"></span>
                 </div>
                 <div id="curve-chart" class="curve-svg-wrap"></div>
               </div>
 
-              <!-- Finished Proof Summary -->
+              <!-- Finished Proof -->
               <div id="proof-summary" hidden>
                 <div class="verdict-banner" id="verdict-banner">
                   <div class="verdict-top">
@@ -457,76 +479,73 @@
                   <p id="verdict-note" class="verdict-note"></p>
                 </div>
 
-                <!-- INTERACTIVE LIVE PLAYGROUND (for trained models & upgraded prompts!) -->
+                <!-- Interactive Playground -->
                 <div id="playground-block" class="playground-card" hidden>
                   <div class="label-row">
                     <div>
-                      <span class="eyebrow no-margin">Interactive Playground</span>
-                      <h3 class="playground-heading">Test Your Trained AI Live</h3>
+                      <span class="eyebrow no-margin">Live Playground</span>
+                      <h3 class="playground-heading">Test Your Trained AI</h3>
                     </div>
-                    <span id="playground-badge" class="pill gpu">Hosted Endpoint Ready</span>
+                    <span id="playground-badge" class="pill gpu">Hosted GPU</span>
                   </div>
-                  <p class="muted small-text mt-6">Type any brand-new input below to compare the original base AI against your newly trained winner side-by-side.</p>
-
                   <div id="playground-chips" class="example-bar mt-8"></div>
-
                   <form id="playground-form" class="inline-form mt-8">
-                    <input id="playground-input" type="text" placeholder="Type any test message to try your trained AI..." required>
-                    <button id="playground-btn" type="submit" class="btn primary small">Compare Before vs After &rarr;</button>
+                    <input id="playground-input" type="text" placeholder="Type any test message..." required>
+                    <button id="playground-btn" type="submit" class="btn primary small">Test &rarr;</button>
                   </form>
                   <p id="playground-error" class="error-text mt-8" hidden></p>
 
                   <div id="playground-result" class="case-pair mt-10" hidden>
                     <div class="case-before">
-                      <span class="pair-tag">Before (Base AI)</span>
+                      <span class="pair-tag">Before</span>
                       <div id="pg-before" class="pair-val"></div>
                     </div>
                     <div class="case-after">
-                      <span class="pair-tag">After (Your Trained AI)</span>
+                      <span class="pair-tag">After (Trained)</span>
                       <div id="pg-after" class="pair-val"></div>
                     </div>
                   </div>
                   <p id="pg-meta" class="hint mono" hidden></p>
 
                   <details class="drawer mt-10">
-                    <summary><span>Use this trained AI in your app (1-line Hosted API)</span><span class="muted small-text">Copy curl</span></summary>
+                    <summary><span>Hosted API (1-line curl)</span><span class="muted small-text">Copy</span></summary>
                     <div class="drawer-body">
                       <pre id="hosted-api-snippet" class="code-box small-code"></pre>
-                      <button type="button" class="btn secondary small copy-target" data-copy="hosted-api-snippet">Copy API command</button>
+                      <button type="button" class="btn secondary small copy-target" data-copy="hosted-api-snippet">Copy curl</button>
                     </div>
                   </details>
                 </div>
 
-                <!-- Primary Share & Export Actions -->
+                <!-- Actions -->
                 <div class="proof-actions mt-12">
-                  <button id="copy-share-btn" type="button" class="btn primary">Share Proof Link</button>
-                  <button id="download-winner-btn" type="button" class="btn secondary" hidden>Download Winner</button>
-                  <button id="copy-winner-btn" type="button" class="btn secondary">Copy Winner</button>
+                  <button id="copy-share-btn" type="button" class="btn primary">Share Proof</button>
+                  <button id="download-winner-btn" type="button" class="btn secondary" hidden>Download</button>
+                  <button id="copy-winner-btn" type="button" class="btn secondary">Copy</button>
                 </div>
 
-                <!-- Winning Code Preview (shown prominently for Code / Model / Prompt loops) -->
+                <!-- Code Winner -->
                 <div id="winner-code-block" class="result-block" hidden>
                   <h3 id="winner-heading">Winning code</h3>
                   <pre id="winner-text" class="code-box"></pre>
                 </div>
 
-                <!-- Platform Self-Improvement Attribution -->
+                <!-- Engine Attribution -->
                 <div id="meta-learning-block" class="result-block" hidden>
                   <div id="meta-learning-card" class="subcard meta-card"></div>
                 </div>
 
-                <!-- Technical Details Cleanly Collapsible for Developers -->
+                <!-- Developer Details -->
                 <details class="drawer mt-12" id="tech-details-drawer">
-                  <summary><span>Technical details, trial diffs &amp; unseen test cases</span><span class="muted small-text">For developers</span></summary>
+                  <summary><span>Diffs, rounds &amp; test details</span><span class="muted small-text">Details</span></summary>
                   <div class="drawer-body">
                     <div id="trial-inspector-block" hidden>
-                      <h3 class="small-heading mb-6">Trial inspector</h3>
+                      <h3 class="small-heading mb-6">Rounds</h3>
                       <div id="trial-pills" class="trial-pills"></div>
                       <div id="trial-detail" class="subcard mt-8" hidden></div>
                     </div>
 
                     <div id="lora-block" hidden>
-                      <h3 class="small-heading mb-6">Self-host LoRA Weights (Python PEFT)</h3>
+                      <h3 class="small-heading mb-6">Python PEFT Snippet</h3>
                       <div class="subcard">
                         <div class="label-row">
                           <strong id="lora-meta-title" class="mono small-text"></strong>
@@ -537,17 +556,17 @@
                     </div>
 
                     <div id="diff-block" hidden>
-                      <h3 class="small-heading mb-6">Before &rarr; After Diff</h3>
+                      <h3 class="small-heading mb-6">Diff</h3>
                       <pre id="diff-view" class="diff-box"></pre>
                     </div>
 
                     <div id="fixed-block" hidden>
-                      <h3 class="small-heading mb-6">Unseen test cases fixed</h3>
+                      <h3 class="small-heading mb-6">Cases Fixed</h3>
                       <div id="fixed-list" class="case-cards"></div>
                     </div>
 
                     <div id="regressed-block" hidden>
-                      <h3 class="small-heading mb-6">Regressions caught</h3>
+                      <h3 class="small-heading mb-6">Regressions</h3>
                       <div id="regressed-list" class="case-cards"></div>
                     </div>
                   </div>
@@ -559,79 +578,78 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- TAB 2: USE IN CHAT & APPS (MCP + Hosted API + Clear Pricing)     -->
+      <!-- TAB 2: CHAT & API                                                -->
       <!-- ================================================================ -->
       <section id="tab-connect" class="tab-panel" hidden>
         <div class="section-intro">
-          <h1>Run self-improving AI from your favorite chat or app</h1>
-          <p class="muted">Connect once to Claude, ChatGPT, or Cursor &mdash; then just ask in plain English to train a model, speed up code, or test a trained winner.</p>
+          <h1>Use in Claude, ChatGPT, Cursor, or code.</h1>
+          <p class="muted">One MCP server and one REST API for all 5 self-improvement models.</p>
         </div>
 
         <div id="key-setup-card" class="card key-banner">
           <div>
-            <strong id="key-banner-title">Your free API key</strong>
+            <strong id="key-banner-title">Free API Key</strong>
             <p id="key-banner-sub" class="muted small-text"></p>
           </div>
           <div class="btn-row">
             <code id="active-key-preview" class="key-pill" hidden></code>
-            <button id="create-key-btn" type="button" class="btn primary small">Get free key ($1.00 credit)</button>
+            <button id="create-key-btn" type="button" class="btn primary small">Get free key ($1.00)</button>
             <button id="copy-key-btn" type="button" class="btn secondary small" hidden>Copy key</button>
           </div>
         </div>
 
         <div class="connect-grid">
           <div class="card">
-            <p class="eyebrow">Recommended &middot; 1-Minute Setup</p>
-            <h2>Connect to Claude, Cursor, or Claude Code (MCP)</h2>
-            <p class="muted small-text">Paste this server URL into your AI assistant so it can train models on cloud GPUs and call them live for you.</p>
+            <p class="eyebrow">MCP Server</p>
+            <h2>Claude &middot; Cursor &middot; Claude Code</h2>
             <div class="copy-bar">
               <code id="mcp-endpoint-code"></code>
               <button type="button" class="btn ghost small copy-target" data-copy="mcp-endpoint-code">Copy URL</button>
             </div>
             <pre id="mcp-config-snippet" class="code-box"></pre>
-            <button type="button" class="btn secondary small copy-target" data-copy="mcp-config-snippet">Copy MCP config</button>
+            <button type="button" class="btn secondary small copy-target mt-8" data-copy="mcp-config-snippet">Copy config</button>
           </div>
 
           <div class="card">
-            <p class="eyebrow">Just Ask in Plain English</p>
-            <h2>3 Prompts You Can Paste Into Chat</h2>
+            <p class="eyebrow">Try in Chat</p>
+            <h2>Copy &amp; Paste Prompts</h2>
             <div class="prompt-cards">
               <div class="subcard">
                 <div class="label-row">
-                  <strong class="small-heading">1. Train &amp; Test a Specialist AI</strong>
+                  <strong class="small-heading">Train &amp; test a Specialist AI</strong>
                   <button type="button" class="btn ghost small copy-target" data-copy="chat-ex-1">Copy</button>
                 </div>
                 <pre id="chat-ex-1" class="code-box small-code"></pre>
               </div>
               <div class="subcard">
                 <div class="label-row">
-                  <strong class="small-heading">2. Speed Up a Slow GPU Function</strong>
+                  <strong class="small-heading">Speed up GPU code</strong>
                   <button type="button" class="btn ghost small copy-target" data-copy="chat-ex-2">Copy</button>
                 </div>
                 <pre id="chat-ex-2" class="code-box small-code"></pre>
               </div>
               <div class="subcard">
                 <div class="label-row">
-                  <strong class="small-heading">3. Auto-Improve a PyTorch Model</strong>
+                  <strong class="small-heading">Auto-improve a PyTorch model</strong>
                   <button type="button" class="btn ghost small copy-target" data-copy="chat-ex-3">Copy</button>
                 </div>
                 <pre id="chat-ex-3" class="code-box small-code"></pre>
               </div>
             </div>
-            <p class="hint">Agent spec: <a href="/llms.txt" target="_blank" rel="noopener">/llms.txt</a></p>
           </div>
 
           <div class="card full-span">
             <div class="label-row">
               <div>
-                <p class="eyebrow">Developer API</p>
-                <h2>Train via <code>POST /v1/optimize</code> &amp; Call via <code>POST /v1/models/{id}/predict</code></h2>
+                <p class="eyebrow">REST API</p>
+                <h2><code>/v1/optimize</code> &amp; <code>/v1/models/{id}/predict</code></h2>
               </div>
               <div class="btn-row" id="curl-loop-chips">
-                <button type="button" class="chip active" data-curl="selfplay-sft">Train Specialist AI</button>
-                <button type="button" class="chip" data-curl="kernel-evolve">Speed Up Code</button>
-                <button type="button" class="chip" data-curl="autoresearch">Auto-Improve Model</button>
-                <button type="button" class="chip" data-curl="predict">Call Trained Model</button>
+                <button type="button" class="chip active" data-curl="selfplay-sft">Classifier</button>
+                <button type="button" class="chip" data-curl="rlvr-grpo">JSON RLVR</button>
+                <button type="button" class="chip" data-curl="kernel-evolve">GPU Code</button>
+                <button type="button" class="chip" data-curl="autoresearch">Auto-Research</button>
+                <button type="button" class="chip" data-curl="predict">Predict</button>
               </div>
             </div>
             <pre id="curl-snippet" class="code-box mt-8"></pre>
@@ -639,12 +657,10 @@
           </div>
 
           <div class="card full-span">
-            <p class="eyebrow">Pay Only When GPUs Run</p>
-            <h2>Simple Transparent Pricing ($0 Idle)</h2>
-            <p class="muted small-text">A typical full training run costs $0.01&ndash;$0.05 on an NVIDIA L4. Zero monthly lock-in unless you upgrade later.</p>
-            <div class="pricing-grid mt-12">
+            <p class="eyebrow">Pricing ($0 Idle)</p>
+            <h2>Cloud GPU Rates</h2>
+            <div class="pricing-grid mt-10">
               <div>
-                <h3 class="small-heading mb-6">Cloud GPU Rates</h3>
                 <table class="price-table">
                   <thead>
                     <tr><th>GPU</th><th>VRAM</th><th>Best for</th><th>Rate / min</th></tr>
@@ -653,7 +669,6 @@
                 </table>
               </div>
               <div>
-                <h3 class="small-heading mb-6">Supported Open Models &amp; LLMs</h3>
                 <div id="models-pricing-list" class="history-list"></div>
               </div>
             </div>
@@ -662,17 +677,17 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- TAB 3: MY MODELS & CREDITS (Portfolio, Top-Up + Engine Gen)      -->
+      <!-- TAB 3: MY MODELS & CREDITS                                       -->
       <!-- ================================================================ -->
       <section id="tab-runs" class="tab-panel" hidden>
         <div class="section-intro">
-          <h1>My Models, Results &amp; Credits</h1>
-          <p class="muted">Test any trained AI you've built, grab its hosted API endpoint, share verified proof links, or top up prepaid compute credits.</p>
+          <h1>My Models &amp; Credits</h1>
+          <p class="muted">Test saved models, download weights, or add prepaid credits.</p>
         </div>
 
         <div class="billing-grid">
           <div class="card">
-            <h2>Credit Balance</h2>
+            <h2>Balance</h2>
             <div class="metrics-row">
               <div class="metric-card">
                 <span class="metric-label">Remaining</span>
@@ -683,16 +698,16 @@
                 <strong id="b-spent">$0.00</strong>
               </div>
               <div class="metric-card">
-                <span class="metric-label">Total credited</span>
+                <span class="metric-label">Credited</span>
                 <strong id="b-limit">$1.00</strong>
               </div>
             </div>
             <p id="b-workspace" class="hint mono"></p>
-            <button id="billing-start-btn" type="button" class="btn primary small mt-12" hidden>Start free ($1.00 credit)</button>
+            <button id="billing-start-btn" type="button" class="btn primary small mt-12" hidden>Start free ($1.00)</button>
           </div>
 
           <div class="card">
-            <h2>Add Compute Credits</h2>
+            <h2>Add Credits</h2>
             <p id="billing-mode-note" class="muted small-text"></p>
             <div id="packs-grid" class="packs-grid"></div>
             <p id="billing-message" class="hint" role="status"></p>
@@ -700,7 +715,7 @@
 
           <div class="card full-span">
             <div class="label-row">
-              <h2>Your Trained Models &amp; Runs</h2>
+              <h2>Saved Models &amp; Runs</h2>
               <button id="refresh-runs-btn" type="button" class="btn ghost small">Refresh</button>
             </div>
             <div id="runs-list" class="history-list mt-10"></div>
@@ -710,27 +725,25 @@
             <div class="label-row">
               <div>
                 <p class="eyebrow">Self-Improving Engine</p>
-                <h2>How RSI Library Gets Smarter With Every Run</h2>
+                <h2>Platform Evolution</h2>
               </div>
               <button id="refresh-evo-btn" type="button" class="btn ghost small">Refresh</button>
             </div>
-            <p class="muted small-text mt-6">Opt-in verified GPU runs continuously upgrade our shared Playbook Bank and train new generations of RSI Library's own proposer model &mdash; promoted only when they beat the active engine on an unseen 8-task GPU benchmark.</p>
-
             <div class="metrics-row four-col mt-12">
               <div class="metric-card">
-                <span class="metric-label">Active Engine</span>
+                <span class="metric-label">Engine</span>
                 <strong id="evo-gen">Gen v1</strong>
               </div>
               <div class="metric-card">
-                <span class="metric-label">Meta-Benchmark</span>
+                <span class="metric-label">Meta-Bench</span>
                 <strong id="evo-bench">Baseline</strong>
               </div>
               <div class="metric-card">
-                <span class="metric-label">Verified Playbooks</span>
+                <span class="metric-label">Playbooks</span>
                 <strong id="evo-playbooks">0</strong>
               </div>
               <div class="metric-card">
-                <span class="metric-label">Next Upgrade Queue</span>
+                <span class="metric-label">Next Upgrade</span>
                 <strong id="evo-queue">0 / 5</strong>
               </div>
             </div>
@@ -741,16 +754,16 @@
                 <div id="evo-playbooks-list" class="history-list"></div>
               </div>
               <div>
-                <h3 class="small-heading mb-6">Engine Generation History</h3>
+                <h3 class="small-heading mb-6">Generations</h3>
                 <div id="evo-generations-list" class="history-list"></div>
-                <h3 class="small-heading mt-12 mb-6">Failure Traps Automatically Avoided</h3>
+                <h3 class="small-heading mt-12 mb-6">Traps Avoided</h3>
                 <div id="evo-traps-list" class="history-list"></div>
               </div>
             </div>
           </div>
 
           <div class="card full-span">
-            <h2>Payment History</h2>
+            <h2>Payments</h2>
             <div id="payments-list" class="history-list mt-10"></div>
           </div>
         </div>
@@ -759,11 +772,11 @@
   </main>
 
   <footer class="shell footer">
-    <span>RSI Library &middot; Self-Improving AI for Everyone</span>
+    <span>RSI Library</span>
     <span>
       <a href="/llms.txt">llms.txt</a> &middot;
-      <a href="/public/info">Catalog API</a> &middot;
-      <a href="/public/evolution">Evolution API</a> &middot;
+      <a href="/public/info">Catalog</a> &middot;
+      <a href="/public/evolution">Evolution</a> &middot;
       <a href="https://github.com/abdulrahimiqbal/rsi-library" target="_blank" rel="noopener">GitHub</a>
     </span>
   </footer>
