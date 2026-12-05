@@ -25,7 +25,7 @@ from rsi_library.gateway.store import Store
 from rsi_library.gateway.worker import Worker
 
 
-def job(model="target-fast", proposer=None):
+def job(model="target-fast", proposer=None, *, template=None, goal=None, steering_note=None):
     payload = {
         "method": "reflect-v1",
         "artifact": {"type": "prompt", "text": "Always return account."},
@@ -40,6 +40,12 @@ def job(model="target-fast", proposer=None):
     }
     if proposer:
         payload["proposer_model"] = proposer
+    if template:
+        payload["template"] = template
+    if goal:
+        payload["goal"] = goal
+    if steering_note:
+        payload["steering_note"] = steering_note
     return payload
 
 
@@ -345,7 +351,14 @@ class GatewayHTTP(unittest.TestCase):
         init = mcp_call("initialize", {"protocolVersion": "2025-11-25"})
         self.assertEqual(init["serverInfo"]["name"], "rsi-library")
         tools = [t["name"] for t in mcp_call("tools/list")["tools"]]
-        self.assertEqual(tools, ["get_catalog", "create_free_key", "launch_dl_loop", "draft_tests", "optimize_prompt", "get_run", "buy_credits", "get_evolution", "predict_model"])
+        self.assertEqual(
+            tools,
+            [
+                "get_catalog", "create_free_key", "run_gpu_trial", "launch_dl_loop", "draft_tests", "optimize_prompt",
+                "get_run", "buy_credits", "get_evolution", "predict_model",
+                "get_canvas", "steer_run", "branch_run",
+            ],
+        )
 
         # 1. Create free key from chat
         created = json.loads(mcp_call("tools/call", {"name": "create_free_key", "arguments": {"name": "Chat user"}})["content"][0]["text"])
@@ -423,6 +436,43 @@ class GatewayHTTP(unittest.TestCase):
         self.assertIn("input ceiling", outcome["error"])
         self.assertEqual(outcome["usage"]["calls"], 0)
         self.assertEqual(self.provider.received, [])
+
+    def test_prompt_canvas_steering_branching_and_playground_predict(self):
+        payload = job(template="prompt-router", goal="Route billing vs account", steering_note="Watch out for login lockouts")
+        code, queued = self._request("/v1/optimize", token=self.key, payload=payload)
+        self.assertEqual(code, 202)
+        cid = queued["canvas_id"]
+
+        # Queue live mid-run steering on prompt run
+        st_code, _ = self._request(f"/v1/jobs/{queued['id']}/steer", token=self.key, payload={"instruction": "Prefer account when locked out"})
+        self.assertEqual(st_code, 200)
+
+        worker = Worker(self.store, self.adapters, self.models)
+        self.assertTrue(worker.once())
+
+        cv_code, canvas = self._request(f"/v1/canvases/{cid}", token=self.key)
+        self.assertEqual(cv_code, 200)
+        self.assertGreaterEqual(len(canvas["nodes"]), 2)
+        self.assertIsNotNone(canvas["champion_node_id"])
+        # Prompt winner unlocks live predict_url!
+        finished = canvas["jobs"][0]
+        self.assertTrue(finished.get("predict_url"))
+        p_code, p_out = self._request(f"/v1/models/{finished['id']}/predict", token=self.key, payload={"input": "Locked out of billing page"})
+        self.assertEqual(p_code, 200)
+        self.assertEqual(p_out["kind"], "prompt")
+
+        # Branch from node 1 with a new example
+        br_code, br = self._request(f"/v1/jobs/{finished['id']}/branch", token=self.key, payload={
+            "trial_id": 1,
+            "steering_note": "Keep output single word",
+            "added_examples": [{"input": "Cannot login after paying invoice", "expected": "account"}],
+            "max_trials": 1,
+        })
+        self.assertEqual(br_code, 202)
+        self.assertEqual(br["job"]["canvas_id"], cid)
+        self.assertTrue(worker.once())
+        _, canvas2 = self._request(f"/v1/canvases/{cid}", token=self.key)
+        self.assertEqual(canvas2["branch_count"], 2)
 
 
 if __name__ == "__main__":

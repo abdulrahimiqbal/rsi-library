@@ -1,9 +1,12 @@
-"""Streamable HTTP Model Context Protocol (MCP) server bridging chat to Modal GPU RSI.
+"""Streamable HTTP Model Context Protocol (MCP) server for the RSI Library GPU Optimization Lab.
 
-Exposes 7 focused tools so Claude, ChatGPT, Cursor, Claude Code, or Antigravity
-can launch real GPU Deep-Learning RSI loops (`autoresearch`, `kernel-evolve`,
-`rlvr-grpo`, `selfplay-sft`) as well as fast inference loops, monitor live curves,
-download trained artifacts/code, and top up prepaid credits.
+Exposes focused tools so Claude Code, Cursor, Codex, ChatGPT, and Antigravity can:
+1. Act directly as the frontier proposer via `run_gpu_trial` (execute custom PyTorch, C99/CUDA,
+   or Triton kernel trials on $0-idle Modal GPUs with automatic metric verification, diffing,
+   champion promotion, Live Canvas lineage, and shareable `/runs/shr_...` proof links).
+2. Delegate autonomous multi-trial GPU loops (`autoresearch`, `kernel-evolve`, `rlvr-grpo`,
+   `selfplay-sft`) and fast prompt loops, steer active runs mid-flight, branch on the canvas,
+   download winning artifacts, and top up prepaid credits.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from .methods import OBJECTIVES
 from .modal_client import GPU_TIERS
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SERVER_INFO = {"name": "rsi-library", "title": "RSI Library — Deep Learning via RSI", "version": "2.0.0"}
+SERVER_INFO = {"name": "rsi-library", "title": "RSI Library — Serverless GPU Optimization Lab for Coding Agents", "version": "2.1.0"}
 
 _CASES = {
     "type": "array",
@@ -52,13 +55,46 @@ TOOLS = [
         "name": "create_free_key",
         "title": "Create an instant free-trial API key",
         "description": (
-            "Provision an instant workspace API key with free trial credits so you can launch GPU or prompt RSI loops immediately."
+            "Provision an instant workspace API key with free trial credits so you can run serverless GPU trials or optimization loops immediately."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "email": {"type": "string", "description": "Optional email address."},
                 "name": {"type": "string", "description": "Optional workspace name."},
+            },
+        },
+    },
+    {
+        "name": "run_gpu_trial",
+        "title": "Run a verifiable serverless GPU trial (agent-as-proposer)",
+        "description": (
+            "Execute a single PyTorch/CUDA/C99 (`autoresearch`) or Triton kernel (`kernel-evolve`) trial directly on a "
+            "$0-idle Modal NVIDIA GPU (T4, L4, A10G, A100) where YOU act as the frontier proposer.\n"
+            "- Omit job_id on Trial 0 to create a tracked experiment + Live Canvas + shareable proof URL (/runs/shr_...).\n"
+            "- Pass the returned job_id on subsequent calls to append trials, compute unified diffs, promote strictly "
+            "better champions automatically, and meter exact GPU-seconds from workspace credits.\n"
+            "- Supports autoresearch (script prints `RSI_RESULT:{\"val_loss\": <float>}`) and kernel-evolve "
+            "(verifies torch.allclose against reference_op + CUDA-event speedup)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string", "description": "Optional workspace API key (rsi_...) if not sent via Authorization header."},
+                "job_id": {"type": "string", "description": "Existing agent experiment job_id to append this trial to (omit on first trial)."},
+                "parent_trial_id": {"type": "integer", "minimum": 0, "description": "Optional prior trial_id to branch from on the Live Canvas (defaults to current champion)."},
+                "loop": {"type": "string", "enum": ["autoresearch", "kernel-evolve"], "description": "GPU runner mode (auto-inferred from code vs reference_code, or inherited from job_id)."},
+                "gpu": {"type": "string", "enum": list(GPU_TIERS), "description": "NVIDIA GPU tier (default L4)."},
+                "hypothesis": {"type": "string", "description": "Plain-English hypothesis describing what this trial tests or mutates."},
+                "goal": {"type": "string", "description": "Experiment objective (stored on the first trial)."},
+                "target_score": {"type": "number", "description": "Optional target metric threshold."},
+                "code": {"type": "string", "description": "For autoresearch: complete Python/PyTorch/C99 script printing RSI_RESULT:{\"val_loss\": ...}. For kernel-evolve: alias for candidate_code."},
+                "time_budget_sec": {"type": "integer", "minimum": 8, "maximum": 180, "description": "For autoresearch: seconds budget on GPU (default 20, max 180)."},
+                "seed": {"type": "integer", "description": "Deterministic seed passed as RSI_SEED (default 42)."},
+                "reference_code": {"type": "string", "description": "For kernel-evolve: Python source defining reference_op(x) (inherited from job_id on follow-up trials)."},
+                "candidate_code": {"type": "string", "description": "For kernel-evolve: Python/Triton source defining candidate_op(x)."},
+                "shapes": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}, "description": "For kernel-evolve: list of tensor shapes to benchmark."},
+                "dtype": {"type": "string", "enum": ["float16", "bfloat16", "float32"], "description": "For kernel-evolve: tensor dtype (default float16)."},
             },
         },
     },
@@ -82,6 +118,8 @@ TOOLS = [
                 "loop": {"type": "string", "enum": list(DL_LOOP_IDS), "description": "Deep-learning loop (auto-inferred if template is provided)."},
                 "gpu": {"type": "string", "enum": list(GPU_TIERS), "description": "NVIDIA GPU tier (default L4)."},
                 "goal": {"type": "string", "description": "Plain-English optimization objective."},
+                "steering_note": {"type": "string", "description": "Optional plain-English steering direction for the AI researcher."},
+                "ux_preset": {"type": "object", "description": "Optional beginner presets: {intensity, capacity, exploration, workload, strategy}."},
                 "max_trials": {"type": "integer", "minimum": 1, "maximum": 15, "description": "RSI iterations to run (default 2-3)."},
                 "target_score": {"type": "number", "description": "Optional early-stop target (val_loss ceiling, speedup_x, or holdout accuracy)."},
                 "budget_usd": {"type": "number", "minimum": 0, "maximum": 200, "description": "Hard spend cap in USD (default 2.0)."},
@@ -211,26 +249,109 @@ TOOLS = [
             "required": ["job_id", "input"],
         },
     },
+    {
+        "name": "get_canvas",
+        "title": "Inspect a Live RSI Canvas lineage graph",
+        "description": (
+            "Return the unified multi-branch evolution tree (nodes, edges, champion node, live status, GPU spend, and steering queue) "
+            "for a canvas_id or job_id."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string"},
+                "canvas_id": {"type": "string", "description": "Canvas ID (root job_id) or any job_id in the canvas."},
+                "job_id": {"type": "string", "description": "Alias for canvas_id."},
+            },
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "steer_run",
+        "title": "Steer an active RSI run mid-flight in plain English",
+        "description": (
+            "Queue a plain-English steering instruction or extra training examples onto a running RSI job. "
+            "Applied automatically before the next round without wasting idle GPU time."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string"},
+                "job_id": {"type": "string", "description": "Active queued or running job_id."},
+                "instruction": {"type": "string", "description": "Plain-English guidance for the next round."},
+                "added_examples": _CASES,
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
+        "name": "branch_run",
+        "title": "Branch a new RSI evolution path from any canvas node",
+        "description": (
+            "Fork a new run from any historical trial_id on a canvas with a plain-English steering_note, added_examples, "
+            "or preset tweaks. Inherits the parent node's verified code/examples and links directly into the same Live Canvas."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "api_key": {"type": "string"},
+                "job_id": {"type": "string", "description": "Parent job_id to branch from."},
+                "trial_id": {"type": "integer", "minimum": 0, "description": "Specific trial node ID to branch from (defaults to job winner)."},
+                "steering_note": {"type": "string", "description": "Plain-English direction for this branch."},
+                "added_examples": _CASES,
+                "max_trials": {"type": "integer", "minimum": 1, "maximum": 15},
+                "gpu": {"type": "string", "enum": list(GPU_TIERS)},
+                "ux_preset": {"type": "object"},
+                "wait": {"type": "boolean"},
+            },
+            "required": ["job_id"],
+        },
+    },
 ]
 
 INSTRUCTIONS = (
-    "RSI Library bridges chat directly to real GPU-backed Deep-Learning Recursive Self-Improvement loops on Modal GPUs "
-    "(autoresearch for PyTorch train.py, kernel-evolve for Triton GPU kernels, rlvr-grpo for verifiable RL LoRA weights, "
-    "and selfplay-sft for iterative LoRA distillation) plus fast no-GPU prompt loops. "
-    "Call get_catalog first. Call create_free_key if the user has no key yet. Use launch_dl_loop for GPU deep-learning loops "
-    "(and immediately give the user the share_url so they can watch the live metric curve climb), then poll get_run and share "
-    "the before/after proof, diff, and download_url. Call buy_credits whenever credits run low."
+    "RSI Library is a serverless GPU Optimization Lab for coding agents (Claude Code, Cursor, Codex, Antigravity) "
+    "running on $0-idle Modal NVIDIA GPUs (T4, L4, A10G, A100).\n"
+    "Two ways to optimize:\n"
+    "1. Agent-as-proposer (recommended when YOU are iterating on code/kernels/math): call run_gpu_trial with your "
+    "PyTorch/CUDA/C99 script (autoresearch) or Triton kernel (kernel-evolve), pass the returned job_id on each "
+    "follow-up mutation to build a verified Live Canvas lineage, keep only strict improvements, and return the "
+    "share_url + download_url.\n"
+    "2. Autonomous GPU loops: call launch_dl_loop (autoresearch, kernel-evolve, rlvr-grpo, selfplay-sft) or "
+    "optimize_prompt, steer mid-flight with steer_run, or fork any trial with branch_run.\n"
+    "Call get_catalog first. Call create_free_key if the user has no key yet. Call buy_credits whenever credits run low."
 )
 
 
 def agent_guide(base: str) -> str:
     packs = ", ".join(f"{p['id']} (${p['price_usd']:.0f} -> ${p['credit_usd']:.0f} credit)" for p in public_packs())
-    return f"""# RSI Library — Autonomous Deep Learning via RSI (from Chat or API)
+    return f"""# RSI Library — Serverless GPU Optimization Lab for Coding Agents (MCP & API)
 
-RSI Library runs real GPU-backed Deep-Learning Recursive Self-Improvement loops on serverless Modal GPUs
-(`T4`, `L4`, `A10G`, `A100`) — metered per GPU-second and proposer token from one prepaid credit balance.
+Give Claude Code, Cursor, Codex, or any AI agent a **verifiable serverless GPU optimization loop** on `$0`-idle
+Modal NVIDIA GPUs (`T4`, `L4`, `A10G`, `A100`) — metered per GPU-second from one prepaid credit balance, with
+strict verification, automatic champion tracking, Live Canvas lineage trees, shareable `/runs/shr_...` proof links,
+and downloadable winning artifacts (`train.py`, `kernel.py`, or PEFT LoRA `.zip`).
 
-## 4 Deep-Learning GPU Loops
+## Mode 1: Agent-as-Proposer (`run_gpu_trial` / `POST {base}/v1/gpu/trial`) — Recommended
+
+Let your frontier coding agent write and mutate PyTorch training scripts, GPU math/combinatorial solvers, or fused
+Triton kernels directly — RSI Library runs each candidate on real Modal GPUs, checks numerical correctness, meters
+exact GPU-seconds, computes diffs, promotes strictly better champions, and records every trial on a shareable Live Canvas:
+
+```json
+POST {base}/v1/gpu/trial
+{{
+  "loop": "autoresearch",
+  "gpu": "L4",
+  "hypothesis": "Switch baseline to AdamW + cosine decay",
+  "job_id": "<omit on Trial 0, pass returned job.id on Trials 1..N>",
+  "time_budget_sec": 30,
+  "code": "import json, torch ... print('RSI_RESULT:' + json.dumps({{'val_loss': 0.1234}}))"
+}}
+```
+
+## Mode 2: Autonomous Deep Learning via RSI (`launch_dl_loop` / `POST {base}/v1/optimize`)
+
 - `autoresearch`: Evolve PyTorch `train.py` (architecture, optimizer, LR schedule) to minimize held-out `val_loss`.
 - `kernel-evolve`: Evolve fused Triton / PyTorch GPU kernels verified via `torch.allclose` and CUDA-event speedup.
 - `rlvr-grpo`: Run GRPO verifiable RL fine-tuning on Qwen LoRA weights against a deterministic verifier (downloadable `.zip`).
@@ -243,21 +364,25 @@ Endpoint: `{base}/mcp` (Streamable HTTP JSON-RPC)
 Header: `Authorization: Bearer rsi_...` (or pass `api_key` in tool args)
 
 Tools:
-1. `get_catalog` — Inspect GPU loops, NVIDIA GPU pricing, models, and credit balance.
+1. `get_catalog` — Inspect GPU loops, starter benchmarks, NVIDIA GPU pricing, models, and credit balance.
 2. `create_free_key` — Create an instant free-trial workspace key.
-3. `launch_dl_loop` — Launch `autoresearch`, `kernel-evolve`, `rlvr-grpo`, or `selfplay-sft` on Modal GPU.
-4. `draft_tests` — Draft train/holdout tests & rubric checks.
-5. `optimize_prompt` — Run a fast no-GPU prompt optimization loop.
-6. `get_run` — Poll live progress, metric curve, code/prompt diff, `share_url`, and `download_url`.
-7. `buy_credits` — Generate a Stripe Checkout top-up link ({packs}).
-8. `get_evolution` — Inspect RSI Library's own recursive self-improvement generation, Meta-Benchmark curve, and Playbook Bank (`GET {base}/public/evolution`).
+3. `run_gpu_trial` — Execute a custom PyTorch/C99 (`autoresearch`) or Triton (`kernel-evolve`) trial on Modal GPU and append it to a tracked Live Canvas experiment.
+4. `launch_dl_loop` — Launch autonomous `autoresearch`, `kernel-evolve`, `rlvr-grpo`, or `selfplay-sft` runs on Modal GPU.
+5. `draft_tests` — Draft train/holdout tests & rubric checks.
+6. `optimize_prompt` — Run a fast no-GPU prompt optimization loop.
+7. `get_run` — Poll live progress, metric curve, code/prompt diff, `share_url`, and `download_url`.
+8. `get_canvas` / `steer_run` / `branch_run` — Inspect evolution lineage, steer active runs mid-flight, or branch from any trial node.
+9. `predict_model` — Run hosted inference on a trained LoRA specialist or winning prompt.
+10. `buy_credits` — Generate a Stripe Checkout top-up link ({packs}).
+11. `get_evolution` — Inspect RSI Library's own recursive self-improvement generation, Meta-Benchmark curve, and Playbook Bank (`GET {base}/public/evolution`).
 
 ## Or call the REST API directly
 
 1. Get an instant key:
    `POST {base}/v1/signup` `{{}}`
-2. Launch a Modal GPU Deep-Learning loop:
-   `POST {base}/v1/optimize` with `Authorization: Bearer <API_KEY>`
+2. Run a direct GPU trial (agent-as-proposer) or autonomous loop:
+   - Direct GPU trial: `POST {base}/v1/gpu/trial` with `Authorization: Bearer <API_KEY>`
+   - Autonomous loop: `POST {base}/v1/optimize` with `Authorization: Bearer <API_KEY>`
    ```json
    {{
      "loop": "autoresearch",
@@ -267,10 +392,10 @@ Tools:
      "budget_usd": 1.0
    }}
    ```
-   (Omit `code`/`task` to run the built-in real GPU benchmark starter, or pass your own `code`, `reference_code`, or `task`.)
 3. Watch live / fetch results & download winning weights/code:
    - Live proof page: `{base}/runs/<share_id>`
    - Status JSON: `GET {base}/v1/jobs/<job_id>`
+   - Live Canvas DAG: `GET {base}/v1/canvases/<canvas_id>`
    - Download artifact (`train.py`, `kernel.py`, or LoRA `.zip`): `GET {base}/v1/jobs/<job_id>/artifact`
 4. Top up prepaid credits:
    `POST {base}/v1/billing/checkout` `{{"pack": "starter"}}`

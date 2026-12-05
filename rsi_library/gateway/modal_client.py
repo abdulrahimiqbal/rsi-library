@@ -7,6 +7,7 @@ import json
 import math
 import os
 from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
@@ -14,9 +15,24 @@ class ModalError(RuntimeError):
     """A Modal GPU execution or artifact fetch failed."""
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+class _SameOrigin303Redirect(HTTPRedirectHandler):
+    """Allow Modal's same-origin HTTP 303 long-poll redirects while blocking cross-origin redirects."""
+
+    def __init__(self, base_url: str):
+        parsed = urlsplit(base_url)
+        self._scheme = parsed.scheme
+        self._netloc = parsed.netloc
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code != 303:
+            return None
+        resolved = urljoin(req.full_url, newurl)
+        target = urlsplit(resolved)
+        if target.scheme != self._scheme or target.netloc != self._netloc:
+            return None
+        auth = req.get_header("Authorization")
+        hdrs = {"Authorization": auth} if auth else {}
+        return Request(resolved, headers=hdrs, method="GET")
 
 
 @dataclass(frozen=True)
@@ -114,7 +130,7 @@ class ModalClient:
             },
             method="POST",
         )
-        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        opener = build_opener(ProxyHandler({}), _SameOrigin303Redirect(self.base_url))
         try:
             with opener.open(request, timeout=timeout or self.timeout) as response:
                 data = json.loads(response.read(4_000_000))
@@ -148,7 +164,7 @@ class ModalClient:
             headers={"Authorization": f"Bearer {self.shared_secret}"},
             method="GET",
         )
-        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        opener = build_opener(ProxyHandler({}), _SameOrigin303Redirect(self.base_url))
         try:
             with opener.open(request, timeout=60.0) as response:
                 data = response.read(250_000_000)

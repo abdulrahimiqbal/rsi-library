@@ -13,12 +13,61 @@
     activeFilter: "all",
     searchQuery: "",
     activeTemplate: null,
-    activeCurlLoop: "fraud-classifier",
+    activeCurlLoop: "gpu-trial",
     activeJob: null,
+    activeCanvas: null,
+    selectedNode: null,
+    canvas: null,
+    shareCanvas: null,
+    canvasEtag: null,
     pollTimer: null,
     autoDraftOnRun: false,
     promptScoring: {},
     customExamplesDirty: false,
+    setupCollapsed: false,
+    lastPlaygroundInput: "",
+    uxPreset: {
+      intensity: "balanced",
+      capacity: "medium",
+      exploration: "balanced",
+      workload: "standard",
+      strategy: "",
+    },
+  };
+
+  const WORKLOAD_SHAPES = {
+    small: [[128, 512], [256, 1024], [512, 1024]],
+    standard: [[256, 1024], [1024, 2048], [2048, 4096]],
+    heavy: [[1024, 2048], [2048, 4096], [4096, 4096]],
+  };
+
+  const BRANCH_SUGGESTIONS = {
+    autoresearch: [
+      "Try AdamW + cosine learning rate decay",
+      "Make the model deeper with normalization",
+      "Prevent overfitting with dropout & weight decay",
+      "Make the model smaller and faster",
+    ],
+    "kernel-evolve": [
+      "Fuse all memory passes into one Triton kernel",
+      "Tune block size & warp occupancy for speed",
+      "Use fast math while keeping strict accuracy",
+    ],
+    "selfplay-sft": [
+      "Focus on tricky edge cases that look similar",
+      "Train deeper with more epochs & higher capacity",
+      "Disambiguate billing vs login mistakes",
+    ],
+    "rlvr-grpo": [
+      "Explore higher LoRA rank (r=32) & more RL steps",
+      "Be stricter on exact JSON formatting",
+      "Focus reward signal on urgent edge cases",
+    ],
+    prompt: [
+      "Add clear tie-breaker rules for edge cases",
+      "Make instructions shorter and stricter",
+      "Prevent formatting mistakes explicitly",
+    ],
   };
 
   function usd(microusd) {
@@ -89,6 +138,7 @@
   function showGalleryHome() {
     $("gallery-home").hidden = false;
     $("run-studio").hidden = true;
+    document.body.classList.remove("studio-mode");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -98,6 +148,7 @@
       panel.hidden = panel.id !== `tab-${name}`;
     });
     if (name === "loops") showGalleryHome();
+    else document.body.classList.remove("studio-mode");
     if (name === "runs") {
       loadBilling();
       loadRuns();
@@ -257,15 +308,57 @@
   // Focused Run Studio (opens on clicking any of the 18 Gallery cards!)
   // -------------------------------------------------------------------------
 
+  function setSegActive(groupId, value) {
+    const group = $(groupId);
+    if (!group) return;
+    group.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.value === String(value));
+    });
+  }
+
+  function updateArBudgetLabel(secs) {
+    const n = Number(secs || 15);
+    const mood = n <= 12 ? "Quick" : n <= 25 ? "Balanced" : "Thorough";
+    if ($("ar-budget-label")) $("ar-budget-label").textContent = `${n}s · ${mood}`;
+  }
+
+  function ensureCanvasMounted() {
+    if (!state.canvas && window.RSICanvas && $("live-canvas-mount")) {
+      state.canvas = window.RSICanvas.createCanvas($("live-canvas-mount"), {
+        onSelectNode: (node, meta) => inspectCanvasNode(node, meta),
+        onQuickBranch: (node) => {
+          inspectCanvasNode(node, { focusBranch: true });
+          const inp = $("branch-steer-input");
+          if (inp) {
+            inp.scrollIntoView({ behavior: "smooth", block: "center" });
+            inp.focus();
+          }
+        },
+      });
+    }
+    return state.canvas;
+  }
+
   function populateStudioInputs(m) {
     const loop = m.loop;
     const s = m.starter || {};
 
+    state.uxPreset = {
+      intensity: "balanced",
+      capacity: "medium",
+      exploration: "balanced",
+      workload: "standard",
+      strategy: "",
+    };
+
+    $("studio-bar-title").textContent = m.name;
     $("studio-tag").textContent = m.tag;
     $("studio-tag").className = `pill ${loop === "prompt" ? "" : "gpu"}`;
     $("studio-proof").textContent = m.proof_badge;
     $("runner-title").textContent = m.name;
     $("runner-sub").textContent = m.blurb;
+    $("initial-steer-input").value = "";
+    $("paste-examples-box").hidden = true;
 
     const isPrompt = loop === "prompt";
     const isFinetune = loop === "selfplay-sft" || loop === "rlvr-grpo";
@@ -285,7 +378,10 @@
       $("sp-instruction").value = s.system_prompt || "";
       populateExamplesTable(s.train || []);
       $("holdout-input").value = JSON.stringify(s.holdout || [], null, 2);
-      if (s.base_model) $("ft-base-model").value = s.base_model;
+      const baseModel = s.base_model || "Qwen/Qwen2.5-0.5B-Instruct";
+      if ($("ft-base-model")) $("ft-base-model").value = baseModel;
+      setSegActive("sp-size-group", baseModel);
+      setSegActive("sp-intensity-group", "balanced");
       $("ft-objective").value = s.objective || (loop === "rlvr-grpo" ? "json" : "normalized");
       $("ft-scoring-json").value = JSON.stringify(s.scoring || {});
       $("dl-trials").value = String(s.max_trials || (loop === "rlvr-grpo" ? 1 : 2));
@@ -300,52 +396,63 @@
         $("ft-epochs").value = String(s.epochs || 6);
         $("ft-lr").value = String(s.lr || 0.0004);
       }
-      $("run-btn").textContent = loop === "rlvr-grpo" ? "Run RL Training Free →" : "Train AI Free on GPU →";
-      $("launch-sub").textContent = `Free $1.00 trial · ${m.est_time} · ${m.est_cost}`;
+      const cta = loop === "rlvr-grpo" ? "Run RL Training Free →" : "Train AI Free on GPU →";
+      $("run-btn").textContent = cta;
+      $("topbar-run-btn").textContent = "Run Free →";
+      $("launch-sub").textContent = `Free $1.00 trial · ${m.est_time} · ${m.est_cost} · $0 idle`;
       $("empty-title").textContent = `${m.name} (${m.proof_badge})`;
-      $("empty-desc").textContent = "Trains real weights on cloud GPU, then unlocks a live Before-vs-After test box.";
-      $("how-1-title").textContent = "Measure baseline";
-      $("how-1-desc").textContent = "Tests the base AI on unseen examples.";
-      $("how-2-title").textContent = loop === "rlvr-grpo" ? "RL policy updates" : "Self-play LoRA training";
-      $("how-2-desc").textContent = "Updates neural weights on GPU and verifies gain.";
-      $("how-3-title").textContent = "Test live & API";
-      $("how-3-desc").textContent = "Try your own inputs here or copy a hosted API.";
+      $("empty-desc").textContent = "Watch every training round live on the canvas, test your AI, and teach mistakes in 1 click.";
+      $("how-1-title").textContent = "Watch every round live";
+      $("how-1-desc").textContent = "Tests baseline on unseen examples, then trains real LoRA weights.";
+      $("how-2-title").textContent = "Steer or branch any node";
+      $("how-2-desc").textContent = "Guide the next round in plain English or branch from any checkpoint.";
+      $("how-3-title").textContent = "Test live & teach mistakes";
+      $("how-3-desc").textContent = "Type your own test inputs, fix wrong answers in 1 click, or copy API.";
     } else if (loop === "kernel-evolve") {
       $("ke-starter-label").textContent = `${m.name}:`;
       $("ke-starter-desc").textContent = m.blurb;
       $("ke-ref").value = s.reference_code || "";
       $("ke-cand").value = s.candidate_code || "";
-      $("ke-shapes").value = JSON.stringify(s.shapes || [[256, 1024], [1024, 2048]]);
+      $("ke-shapes").value = JSON.stringify(s.shapes || WORKLOAD_SHAPES.standard);
       $("ke-dtype").value = s.dtype || "float16";
       $("ke-goal").value = m.blurb;
       $("dl-trials").value = String(s.max_trials || 2);
+      setSegActive("ke-workload-group", "standard");
+      setSegActive("ke-precision-group", s.dtype || "float16");
       $("run-btn").textContent = "Accelerate on Cloud GPU →";
-      $("launch-sub").textContent = `Free $1.00 trial · ${m.est_time} · ${m.est_cost}`;
+      $("topbar-run-btn").textContent = "Accelerate →";
+      $("launch-sub").textContent = `Free $1.00 trial · ${m.est_time} · ${m.est_cost} · $0 idle`;
       $("empty-title").textContent = `${m.name} (${m.proof_badge})`;
-      $("empty-desc").textContent = "Benchmarks PyTorch baseline on CUDA, synthesizes Triton kernel, verifies torch.allclose.";
+      $("empty-desc").textContent = "Benchmarks PyTorch on CUDA, evolves fused Triton kernels live, and verifies exact math.";
       $("how-1-title").textContent = "CUDA baseline";
-      $("how-1-desc").textContent = "Measures original GPU latency in ms.";
-      $("how-2-title").textContent = "Fuse & verify";
-      $("how-2-desc").textContent = "Every kernel passes strict numerical accuracy checks.";
-      $("how-3-title").textContent = "Download kernel.py";
-      $("how-3-desc").textContent = "Export verified Triton code & proof link.";
+      $("how-1-desc").textContent = "Measures original GPU latency in milliseconds.";
+      $("how-2-title").textContent = "Live kernel tree";
+      $("how-2-desc").textContent = "Every winning node passes strict torch.allclose accuracy checks.";
+      $("how-3-title").textContent = "Branch & download";
+      $("how-3-desc").textContent = "Steer optimizations in plain English or export kernel.py.";
     } else if (loop === "autoresearch") {
       $("ar-starter-label").textContent = `${m.name}:`;
       $("ar-starter-desc").textContent = m.blurb;
       $("ar-code").value = s.code || "";
-      $("ar-budget-sec").value = String(s.time_budget_sec || 12);
+      const sec = s.time_budget_sec || 15;
+      $("ar-budget-sec").value = String(sec);
+      $("ar-budget-slider").value = String(Math.max(10, Math.min(45, sec)));
+      updateArBudgetLabel(sec);
       $("ar-goal").value = s.goal || m.blurb;
       $("dl-trials").value = String(s.max_trials || 2);
+      setSegActive("ar-capacity-group", "medium");
+      setSegActive("ar-explore-group", "balanced");
       $("run-btn").textContent = "Run Auto-Research Free →";
-      $("launch-sub").textContent = `Free $1.00 trial · ${m.est_time} · ${m.est_cost}`;
+      $("topbar-run-btn").textContent = "Run Research →";
+      $("launch-sub").textContent = `Free $1.00 trial · ${m.est_time} · ${m.est_cost} · $0 idle`;
       $("empty-title").textContent = `${m.name} (${m.proof_badge})`;
-      $("empty-desc").textContent = "Trains baseline on GPU, then mutates architecture & optimizer to beat held-out error.";
+      $("empty-desc").textContent = "Pick your capacity & creativity presets — no Python needed. Watch models evolve live.";
       $("how-1-title").textContent = "Baseline run";
-      $("how-1-desc").textContent = "Measures starting held-out error on GPU.";
-      $("how-2-title").textContent = "Evolve train.py";
-      $("how-2-desc").textContent = "Keeps only verified improvements.";
-      $("how-3-title").textContent = "Download winner";
-      $("how-3-desc").textContent = "Export winning script, diff & proof link.";
+      $("how-1-desc").textContent = "Measures starting held-out error on cloud GPU.";
+      $("how-2-title").textContent = "Steer in plain English";
+      $("how-2-desc").textContent = "Guide architecture changes live or branch any past generation.";
+      $("how-3-title").textContent = "Inspect & export";
+      $("how-3-desc").textContent = "See plain-English summaries, diffs, and download train.py.";
     } else {
       state.autoDraftOnRun = false;
       state.promptScoring = s.scoring || {};
@@ -353,19 +460,22 @@
       $("prompt-goal").value = s.goal || "";
       $("objective-select").value = s.objective || "normalized";
       $("holdout-input").value = JSON.stringify(s.holdout || [], null, 2);
+      $("prompt-trials").value = "4";
+      setSegActive("prompt-depth-group", "4");
       $("cases-badge").textContent = "Ready";
       $("cases-badge").className = "inline-badge";
       $("cases-hint").textContent = `${(s.train || []).length} train · ${(s.holdout || []).length} unseen tests.`;
       $("run-btn").textContent = "Upgrade Prompt Free →";
+      $("topbar-run-btn").textContent = "Upgrade →";
       $("launch-sub").textContent = "Instant · No GPU · Verified on unseen tests";
       $("empty-title").textContent = `${m.name}`;
-      $("empty-desc").textContent = "Rewrites from training failures, verifies on unseen cases, then test live.";
+      $("empty-desc").textContent = "Watch prompt revisions branch and prove their wins on unseen tests live.";
       $("how-1-title").textContent = "Baseline test";
-      $("how-1-desc").textContent = "Scores current prompt on unseen cases.";
-      $("how-2-title").textContent = "Rewrite & verify";
-      $("how-2-desc").textContent = "Keeps winner only when holdout proves gain.";
-      $("how-3-title").textContent = "Test live & copy";
-      $("how-3-desc").textContent = "Compare Before vs After right here.";
+      $("how-1-desc").textContent = "Scores your starting prompt on unseen cases.";
+      $("how-2-title").textContent = "Live evolution tree";
+      $("how-2-desc").textContent = "Steer rewrites in plain English or branch from any version.";
+      $("how-3-title").textContent = "Test & fix mistakes";
+      $("how-3-desc").textContent = "Try your own inputs side-by-side right here.";
     }
     updateCostEstimate();
   }
@@ -374,13 +484,21 @@
     state.activeTemplate = m;
     $("gallery-home").hidden = true;
     $("run-studio").hidden = false;
+    document.body.classList.add("studio-mode");
     $("form-error").hidden = true;
     populateStudioInputs(m);
+    const canvas = ensureCanvasMounted();
     if (resetResult) {
       stopPolling();
       state.activeJob = null;
+      state.activeCanvas = null;
+      state.selectedNode = null;
+      state.canvasEtag = null;
       $("result-empty").hidden = false;
       $("result-live").hidden = true;
+      $("curve-block").hidden = true;
+      $("live-steer-bar").hidden = true;
+      if (canvas) canvas.renderPreview(m);
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -862,9 +980,12 @@
       await ensureApiKey();
       const predPath = new URL(state.activeJob.predict_url).pathname;
       const out = await api(predPath, { method: "POST", body: { input: inputText, compare_baseline: true } });
+      state.lastPlaygroundInput = inputText;
       $("pg-before").textContent = out.baseline_output || "(empty)";
       $("pg-after").textContent = out.trained_output || "(empty)";
       $("playground-result").hidden = false;
+      $("teach-mistake-form").hidden = false;
+      $("teach-expected-input").value = "";
       const bits = [];
       if (out.gpu_name) bits.push(out.gpu_name);
       if (typeof out.gpu_seconds === "number") bits.push(`${out.gpu_seconds}s`);
@@ -882,10 +1003,402 @@
   }
 
   // -------------------------------------------------------------------------
-  // Render Active Job
+  // Live RSI Canvas Rendering, Node Inspector, Steering & Branching
   // -------------------------------------------------------------------------
 
-  function renderJob(job) {
+  function renderBranchSuggestions(loop) {
+    const wrap = $("branch-suggestion-chips");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    const suggestions = BRANCH_SUGGESTIONS[loop] || BRANCH_SUGGESTIONS.autoresearch;
+    for (const txt of suggestions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.textContent = txt;
+      btn.addEventListener("click", () => {
+        $("branch-steer-input").value = txt;
+        $("branch-steer-input").focus();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  function inspectCanvasNode(node, meta = {}) {
+    if (!node || node.is_preview) return;
+    state.selectedNode = node;
+    const canvas = state.activeCanvas;
+    if (!canvas) return;
+    const jobs = canvas.jobs || [];
+    const job = jobs.find((j) => j.id === node.job_id) || jobs[jobs.length - 1];
+    if (!job) return;
+
+    renderJob(job, { fromCanvas: true, selectedNode: node });
+
+    const card = $("node-inspector-card");
+    card.hidden = false;
+    $("ni-label").textContent = node.label || `Round ${node.trial_id}`;
+    const st = $("ni-status");
+    if (node.is_champion && node.kind !== "baseline") {
+      st.textContent = "Champion ★";
+      st.className = "pill live";
+    } else if (node.status === "running" || node.status === "queued") {
+      st.textContent = node.phase === "proposing" ? "Thinking…" : "Running on GPU…";
+      st.className = "pill gpu";
+    } else if (node.status === "kept") {
+      st.textContent = "Improved";
+      st.className = "pill live";
+    } else if (node.status === "baseline" || node.kind === "baseline") {
+      st.textContent = "Baseline";
+      st.className = "pill";
+    } else if (node.status === "failed" || node.status === "invalid") {
+      st.textContent = "Skipped";
+      st.className = "pill err";
+    } else {
+      st.textContent = "Tried";
+      st.className = "pill";
+    }
+
+    const gpuEl = $("ni-gpu");
+    if (node.gpu_name || typeof node.gpu_seconds === "number") {
+      gpuEl.hidden = false;
+      const gParts = [];
+      if (node.gpu_name) gParts.push(node.gpu_name);
+      if (typeof node.gpu_seconds === "number" && node.gpu_seconds > 0) gParts.push(`${node.gpu_seconds.toFixed(1)}s`);
+      gpuEl.textContent = gParts.join(" · ");
+    } else {
+      gpuEl.hidden = true;
+    }
+
+    $("ni-summary").textContent = node.plain_summary || node.hypothesis || "Evolution checkpoint";
+
+    const tagsWrap = $("ni-tags");
+    tagsWrap.innerHTML = "";
+    for (const tagText of node.change_tags || []) {
+      const span = document.createElement("span");
+      span.className = `cn-tag ${tagText === "Steered" ? "tag-steered" : ""}`;
+      span.textContent = tagText === "Steered" ? "✦ Steered" : tagText;
+      tagsWrap.appendChild(span);
+    }
+
+    const steeredBox = $("ni-steered-box");
+    const notes = Array.isArray(node.steered_notes) ? node.steered_notes.filter(Boolean) : [];
+    if (notes.length) {
+      steeredBox.hidden = false;
+      steeredBox.textContent = `✦ Guided by your note: "${notes.join(" · ")}"`;
+    } else {
+      steeredBox.hidden = true;
+    }
+
+    // Node-specific technical stats (latency / params / epoch losses / RL steps)
+    const det = $("node-metrics-detail");
+    const detailLines = [];
+    if (typeof node.baseline_ms === "number" && typeof node.candidate_ms === "number") {
+      detailLines.push(`CUDA latency: ${node.baseline_ms.toFixed(3)}ms → ${node.candidate_ms.toFixed(3)}ms (max diff ${Number(node.max_abs_diff || 0).toExponential(2)})`);
+    }
+    if (typeof node.steps === "number" || typeof node.params === "number") {
+      detailLines.push(`Training steps: ${node.steps || "—"} · Parameters: ${node.params ? node.params.toLocaleString() : "—"}`);
+    }
+    if (Array.isArray(node.epoch_losses) && node.epoch_losses.length) {
+      detailLines.push(`Examples: ${node.train_pairs_count || "—"} · Loss: ${node.epoch_losses.join(" → ")}`);
+    }
+    if (Array.isArray(node.step_history) && node.step_history.length) {
+      detailLines.push(node.step_history.map((s) => `Step ${s.step}: reward=${s.mean_train_reward} | loss=${s.loss}`).join("\n"));
+    }
+    if (node.error) {
+      detailLines.push(`Error: ${node.error}`);
+    }
+    if (detailLines.length) {
+      det.hidden = false;
+      det.innerHTML = "";
+      const pre = document.createElement("pre");
+      pre.className = "code-box small-code";
+      pre.textContent = detailLines.join("\n");
+      det.appendChild(pre);
+    } else {
+      det.hidden = true;
+    }
+
+    if (node.diff) {
+      $("diff-block").hidden = false;
+      renderDiff($("diff-view"), node.diff);
+    }
+    if (node.code_preview) {
+      $("winner-code-block").hidden = false;
+      $("winner-heading").textContent = `${node.label} code`;
+      $("winner-text").textContent = node.code_preview;
+    } else if (node.prompt_preview) {
+      $("winner-code-block").hidden = false;
+      $("winner-heading").textContent = `${node.label} prompt`;
+      $("winner-text").textContent = node.prompt_preview;
+    }
+
+    // Branch card visibility: enabled on any completed branchable node!
+    const branchCard = $("branch-card");
+    const canBranch = Boolean(node.can_branch) && !canvas.any_running;
+    branchCard.hidden = !canBranch;
+    if (canBranch) {
+      $("branch-heading").textContent = `Branch from ${node.label}`;
+      $("branch-cost-pill").textContent = canvas.kind === "dl" ? "~$0.02" : "~$0.01";
+      $("branch-preview-box").hidden = true;
+      $("branch-error").hidden = true;
+      const loop = node.loop || canvas.loop || "autoresearch";
+      renderBranchSuggestions(loop);
+      const showExampleAdder = loop === "selfplay-sft" || loop === "rlvr-grpo" || loop === "prompt";
+      $("branch-extra-example-wrap").hidden = !showExampleAdder;
+      if (!meta.silent) {
+        $("branch-ex-in").value = "";
+        $("branch-ex-out").value = "";
+      }
+    }
+  }
+
+  function renderCanvasState(canvasData) {
+    state.activeCanvas = canvasData;
+    const canvas = ensureCanvasMounted();
+    if (canvas) canvas.render(canvasData);
+
+    // Update floating live mid-run steer bar
+    const steerBar = $("live-steer-bar");
+    steerBar.hidden = !canvasData.any_running;
+    if (canvasData.any_running) {
+      const pendingCount = (canvasData.steering_queue || []).filter((n) => n.consumed_trial_id === null || n.consumed_trial_id === undefined).length;
+      const badge = $("steer-queue-badge");
+      if (pendingCount > 0) {
+        badge.hidden = false;
+        badge.textContent = `${pendingCount} queued`;
+      } else {
+        badge.hidden = true;
+      }
+    }
+
+    // Update docked mini score curve across all numeric canvas nodes
+    const numericNodes = (canvasData.nodes || []).filter((n) => typeof n.metric === "number" && n.kind !== "active");
+    if (numericNodes.length >= 1) {
+      const baseNode = numericNodes.find((n) => n.kind === "baseline");
+      const pts = numericNodes.map((n) => ({
+        id: n.trial_id,
+        status: n.kind === "baseline" ? "baseline" : n.status,
+        metric: n.metric,
+      }));
+      const drawn = renderCurve($("curve-chart"), {
+        baseline: baseNode ? baseNode.metric : undefined,
+        points: pts,
+        metricName: canvasData.metric_name || "holdout",
+        direction: canvasData.direction || "higher",
+      });
+      $("curve-block").hidden = !drawn;
+      if (drawn) {
+        $("curve-title").textContent = canvasData.any_running ? "Live Curve" : "Canvas Curve";
+        $("curve-meta").textContent = typeof canvasData.champion_metric === "number"
+          ? `Best: ${formatMetric(canvasData.champion_metric, canvasData.metric_name)}`
+          : `${numericNodes.length} nodes`;
+      }
+    } else {
+      $("curve-block").hidden = true;
+    }
+
+    // Keep total spend visible
+    if ($("m-cost")) {
+      $("m-cost").textContent = canvasData.total_spent_microusd ? usd(canvasData.total_spent_microusd) : "";
+    }
+  }
+
+  async function pollCanvas(canvasId, { force = false } = {}) {
+    stopPolling();
+    try {
+      const headers = {};
+      if (state.apiKey) headers["Authorization"] = `Bearer ${state.apiKey}`;
+      if (!force && state.canvasEtag) headers["If-None-Match"] = state.canvasEtag;
+      const resp = await fetch(`/v1/canvases/${canvasId}`, { headers });
+      if (resp.status === 304) {
+        if (state.activeCanvas && state.activeCanvas.any_running) {
+          state.pollTimer = setTimeout(() => pollCanvas(canvasId), 900);
+        }
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Could not load canvas (${resp.status})`);
+      state.canvasEtag = resp.headers.get("ETag") || null;
+      renderCanvasState(data);
+      if (data.any_running) {
+        state.pollTimer = setTimeout(() => pollCanvas(canvasId), 900);
+      } else {
+        await refreshSession();
+      }
+    } catch (err) {
+      $("run-error-box").hidden = false;
+      $("run-error-box").textContent = err.message;
+    }
+  }
+
+  async function submitLiveSteer(e) {
+    e.preventDefault();
+    const input = $("live-steer-input");
+    const text = input.value.trim();
+    if (!text || !state.activeCanvas || !state.activeCanvas.active_job_id) return;
+    const btn = $("live-steer-btn");
+    btn.disabled = true;
+    try {
+      const out = await api(`/v1/jobs/${state.activeCanvas.active_job_id}/steer`, {
+        method: "POST",
+        body: { instruction: text },
+      });
+      input.value = "";
+      state.canvasEtag = null;
+      if (out.canvas) renderCanvasState(out.canvas);
+      showBanner(`Steer queued for the next round: "${text.slice(0, 72)}"`, "ok");
+    } catch (err) {
+      showBanner(err.message || "Could not send steering note.", "warn");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function runBranchPreview() {
+    const errEl = $("branch-error");
+    const box = $("branch-preview-box");
+    errEl.hidden = true;
+    const instruction = $("branch-steer-input").value.trim();
+    if (!instruction) {
+      errEl.textContent = "Type a plain-English direction first (or click one of the chips above).";
+      errEl.hidden = false;
+      return;
+    }
+    const btn = $("branch-preview-btn");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Thinking...";
+    try {
+      await ensureApiKey();
+      const node = state.selectedNode || {};
+      const out = await api("/v1/canvas/rewrite-preview", {
+        method: "POST",
+        body: {
+          instruction,
+          loop: node.loop || (state.activeCanvas && state.activeCanvas.loop) || "autoresearch",
+          current_code: node.code_preview || node.prompt_preview || "",
+        },
+      });
+      box.innerHTML = "";
+      const strong = document.createElement("strong");
+      strong.textContent = out.summary || "Planned AI edit:";
+      box.appendChild(strong);
+      if (Array.isArray(out.bullets) && out.bullets.length) {
+        const ul = document.createElement("ul");
+        for (const b of out.bullets) {
+          const li = document.createElement("li");
+          li.textContent = b;
+          ul.appendChild(li);
+        }
+        box.appendChild(ul);
+      }
+      box.hidden = false;
+      if (out.usage) updateUsageUI(out.usage);
+    } catch (err) {
+      errEl.textContent = err.message || "Preview failed.";
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  async function launchBranchFromNode(node, { steeringNote = "", maxTrials = 2, intensity = "balanced", addedExamples = [] } = {}) {
+    await ensureApiKey();
+    const out = await api(`/v1/jobs/${node.job_id}/branch`, {
+      method: "POST",
+      body: {
+        trial_id: node.trial_id,
+        steering_note: steeringNote,
+        max_trials: maxTrials,
+        ux_preset: { intensity },
+        added_examples: addedExamples,
+      },
+    });
+    state.canvasEtag = null;
+    if (out.usage) updateUsageUI(out.usage);
+    if (out.canvas) {
+      renderCanvasState(out.canvas);
+      const act = (out.canvas.nodes || []).find((n) => n.kind === "active");
+      if (act && state.canvas) state.canvas.selectNode(act.node_id);
+      pollCanvas(out.canvas.canvas_id, { force: true });
+    }
+    return out;
+  }
+
+  async function submitBranch(e) {
+    e.preventDefault();
+    const errEl = $("branch-error");
+    errEl.hidden = true;
+    const node = state.selectedNode;
+    if (!node || !node.job_id) return;
+    const btn = $("branch-run-btn");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Branching...";
+    try {
+      const added = [];
+      const exIn = $("branch-ex-in").value.trim();
+      const exOut = $("branch-ex-out").value.trim();
+      if (exIn && exOut) added.push({ input: exIn, expected: exOut });
+      await launchBranchFromNode(node, {
+        steeringNote: $("branch-steer-input").value.trim(),
+        maxTrials: Number($("branch-rounds").value || 2),
+        intensity: $("branch-intensity").value || "balanced",
+        addedExamples: added,
+      });
+      $("branch-steer-input").value = "";
+      $("branch-ex-in").value = "";
+      $("branch-ex-out").value = "";
+      $("branch-preview-box").hidden = true;
+      showBanner("New branch spawned on your Live Canvas!", "ok");
+    } catch (err) {
+      errEl.textContent = err.message || "Could not create branch.";
+      errEl.hidden = false;
+      if (err.status === 402) showBanner("Out of credits. Top up in My Models & Credits.", "warn");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  async function submitTeachMistake(e) {
+    e.preventDefault();
+    const expected = $("teach-expected-input").value.trim();
+    const inputText = state.lastPlaygroundInput || $("playground-input").value.trim();
+    if (!expected || !inputText || !state.activeJob) return;
+    const btn = $("teach-mistake-btn");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Branching fix...";
+    try {
+      const node = state.selectedNode && state.selectedNode.job_id === state.activeJob.id
+        ? state.selectedNode
+        : { job_id: state.activeJob.id, trial_id: (state.activeJob.result && state.activeJob.result.best_trial_id) || 1 };
+      await launchBranchFromNode(node, {
+        steeringNote: `Fix mistake: for "${inputText.slice(0, 120)}", output "${expected.slice(0, 120)}"`,
+        maxTrials: 1,
+        intensity: "balanced",
+        addedExamples: [{ input: inputText, expected }],
+      });
+      $("teach-expected-input").value = "";
+      $("teach-mistake-form").hidden = true;
+      showBanner("Added your correction and launched a fix branch on the Canvas!", "ok");
+    } catch (err) {
+      $("playground-error").textContent = err.message || "Could not launch fix branch.";
+      $("playground-error").hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Render Active Job (Right Inspector Details)
+  // -------------------------------------------------------------------------
+
+  function renderJob(job, { fromCanvas = false } = {}) {
     state.activeJob = job;
     $("result-empty").hidden = true;
     $("result-live").hidden = false;
@@ -905,45 +1418,33 @@
       const bits = [];
       if (typeof prog.gpu_seconds === "number" && prog.gpu_seconds > 0) bits.push(`${prog.gpu_seconds}s GPU`);
       if (job.usage && job.usage.spent_microusd) bits.push(usd(job.usage.spent_microusd));
-      $("progress-sub").textContent = bits.join(" · ") || "Usually 15–45s";
+      $("progress-sub").textContent = bits.join(" · ") || "Use the Steer bar below to guide the next round live.";
       renderNarratedSteps(req, prog);
-
-      const trace = Array.isArray(prog.trace) ? prog.trace : [];
-      if (trace.length > 0) {
-        const mName = req.loop === "autoresearch" ? "val_loss" : req.loop === "kernel-evolve" ? "speedup" : "holdout_accuracy";
-        const dir = prog.direction || (mName === "val_loss" ? "lower" : "higher");
-        $("curve-title").textContent = "Live Curve";
-        $("curve-meta").textContent = typeof prog.best_metric === "number" ? `Best: ${formatMetric(prog.best_metric, mName)}` : "";
-        $("curve-block").hidden = !renderCurve($("curve-chart"), {
-          baseline: prog.baseline_metric, points: trace, metricName: mName, direction: dir, target: req.target_score,
-        });
-      } else {
-        $("curve-block").hidden = true;
-      }
       $("proof-summary").hidden = true;
       return;
     }
 
     if (!res) {
-      $("curve-block").hidden = true;
       $("proof-summary").hidden = true;
       return;
     }
 
     $("proof-summary").hidden = false;
     const metricName = res.metric_name || "holdout";
-    const direction = res.direction || "higher";
     const baseMetric = res.baseline_metric !== undefined ? res.baseline_metric : res.baseline_holdout;
     const candMetric = res.candidate_metric !== undefined ? res.candidate_metric : res.candidate_holdout;
     const verdict = (res.evidence && res.evidence.verdict) || (res.accepted ? "improved" : "not_improved");
 
-    const curveDrawn = renderCurve($("curve-chart"), {
-      baseline: baseMetric, points: res.trials || [], metricName, direction, target: res.target_score,
-    });
-    $("curve-block").hidden = !curveDrawn;
-    if (curveDrawn) {
-      $("curve-title").textContent = templateName(req.template, res.method || req.loop);
-      $("curve-meta").textContent = res.target_reached ? "Target reached" : `${(res.trials || []).length} rounds`;
+    if (!fromCanvas) {
+      const direction = res.direction || "higher";
+      const curveDrawn = renderCurve($("curve-chart"), {
+        baseline: baseMetric, points: res.trials || [], metricName, direction, target: res.target_score,
+      });
+      $("curve-block").hidden = !curveDrawn;
+      if (curveDrawn) {
+        $("curve-title").textContent = templateName(req.template, res.method || req.loop);
+        $("curve-meta").textContent = res.target_reached ? "Target reached" : `${(res.trials || []).length} rounds`;
+      }
     }
 
     $("verdict-banner").className = `verdict-banner ${verdict}`;
@@ -960,7 +1461,7 @@
       hwBadge.hidden = true;
     }
 
-    const costSpent = job.usage ? job.usage.spent_microusd : 0;
+    const costSpent = (state.activeCanvas && state.activeCanvas.total_spent_microusd) || (job.usage ? job.usage.spent_microusd : 0);
     $("m-cost").textContent = costSpent ? usd(costSpent) : "";
     $("m-base-label").textContent = "Before";
     $("m-cand-label").textContent = "After";
@@ -970,6 +1471,7 @@
     $("verdict-note").textContent = (res.evidence && res.evidence.note) || "";
 
     setupPlayground(job);
+    $("teach-mistake-form").hidden = true;
 
     const dlBtn = $("download-winner-btn");
     const copyBtn = $("copy-winner-btn");
@@ -983,20 +1485,21 @@
       dlBtn.hidden = true;
     }
 
-    const winnerCode = res.winner_code || (res.winner && res.winner.text) || "";
+    const winnerObj = res.winner || res.artifact;
+    const winnerCode = res.winner_code || (winnerObj && winnerObj.text) || "";
     if (res.checkpoint_id) {
       $("winner-code-block").hidden = true;
       $("lora-block").hidden = false;
       $("lora-meta-title").textContent = `${res.checkpoint_id}.zip`;
-      $("lora-size-tag").textContent = res.artifact_bytes ? `${(res.artifact_bytes / 1e6).toFixed(1)} MB` : "LoRA";
+      $("lora-size-tag").textContent = res.artifact_bytes ? `${(res.artifact_bytes / 1e6).toFixed(1) + " MB"}` : "LoRA";
       $("lora-snippet").textContent = loraSnippetText(res.base_model || "Qwen/Qwen2.5-0.5B-Instruct", res.download_filename || `${res.checkpoint_id}.zip`);
-      copyBtn.textContent = "Copy PEFT code";
+      copyBtn.textContent = "Copy PEFT";
       copyBtn.dataset.copyValue = $("lora-snippet").textContent;
     } else {
       $("lora-block").hidden = true;
       $("winner-code-block").hidden = false;
       $("winner-heading").textContent = res.download_filename ? res.download_filename : "Winning prompt";
-      $("winner-text").textContent = winnerCode || JSON.stringify(res.winner || {}, null, 2);
+      $("winner-text").textContent = winnerCode || JSON.stringify(winnerObj || {}, null, 2);
       copyBtn.textContent = "Copy code";
       copyBtn.dataset.copyValue = $("winner-text").textContent;
     }
@@ -1056,19 +1559,7 @@
   }
 
   async function pollJob(jobId) {
-    stopPolling();
-    try {
-      const job = await api(`/v1/jobs/${jobId}`);
-      renderJob(job);
-      if (job.state === "queued" || job.state === "running" || job.state === "cancel_requested") {
-        state.pollTimer = setTimeout(() => pollJob(jobId), 1500);
-      } else {
-        await refreshSession();
-      }
-    } catch (err) {
-      $("run-error-box").hidden = false;
-      $("run-error-box").textContent = err.message;
-    }
+    return pollCanvas(jobId, { force: true });
   }
 
   function parseJsonField(id, label) {
@@ -1084,8 +1575,10 @@
     const errEl = $("form-error");
     errEl.hidden = true;
     const btn = $("run-btn");
+    const topBtn = $("topbar-run-btn");
     const origText = btn.textContent;
     btn.disabled = true;
+    if (topBtn) topBtn.disabled = true;
 
     try {
       await ensureApiKey();
@@ -1094,6 +1587,7 @@
       const rawTarget = $("target-score-input").value.trim();
       const targetScore = rawTarget === "" ? null : Number(rawTarget);
       if (targetScore !== null && !Number.isFinite(targetScore)) throw new Error("Target must be a number.");
+      const initialSteer = $("initial-steer-input").value.trim();
 
       let payload;
       if (loop === "prompt") {
@@ -1123,6 +1617,7 @@
           holdout = parseJsonField("holdout-input", "Unseen test split");
         }
         payload = {
+          template: tmpl ? tmpl.id : undefined,
           optimizer: $("optimizer-select").value || "auto",
           model: $("target-model-select").value || undefined,
           proposer_model: $("proposer-model-select").value || undefined,
@@ -1135,7 +1630,9 @@
             max_cost_microusd: Math.round(Number($("prompt-budget").value || 0.25) * 1_000_000),
             max_seconds: 180,
           },
-          method_options: { max_trials: Number($("prompt-trials").value || 4) },
+          max_trials: Number($("prompt-trials").value || 4),
+          goal: goal || undefined,
+          steering_note: initialSteer || undefined,
         };
       } else {
         const goalText = loop === "kernel-evolve"
@@ -1152,6 +1649,8 @@
           max_trials: Number($("dl-trials").value || 2),
           budget_usd: Number($("dl-budget").value || 1.0),
           goal: goalText,
+          steering_note: initialSteer || undefined,
+          ux_preset: { ...state.uxPreset },
           allow_platform_learning: $("allow-learning-toggle").checked,
           proposer_model: $("proposer-model-select").value || undefined,
         };
@@ -1159,7 +1658,7 @@
 
         if (loop === "autoresearch") {
           payload.code = $("ar-code").value;
-          payload.time_budget_sec = Number($("ar-budget-sec").value || 12);
+          payload.time_budget_sec = Number($("ar-budget-sec").value || 15);
         } else if (loop === "kernel-evolve") {
           payload.reference_code = $("ke-ref").value;
           payload.candidate_code = $("ke-cand").value;
@@ -1192,14 +1691,16 @@
 
       btn.textContent = loop === "prompt" ? "Starting..." : "Starting GPU...";
       const job = await api("/v1/optimize", { method: "POST", body: payload });
+      state.canvasEtag = null;
       renderJob(job);
-      pollJob(job.id);
+      pollCanvas(job.canvas_id || job.id, { force: true });
     } catch (err) {
       errEl.hidden = false;
       errEl.textContent = err.message || "Could not start.";
       if (err.status === 402) showBanner("Out of credits. Top up in My Models & Credits.", "warn");
     } finally {
       btn.disabled = false;
+      if (topBtn) topBtn.disabled = false;
       btn.textContent = origText;
     }
   }
@@ -1213,6 +1714,9 @@
     const key = state.apiKey || "<YOUR_API_KEY>";
     const mcpUrl = `${origin}/mcp`;
 
+    const heroMcp = $("hero-mcp-url");
+    if (heroMcp) heroMcp.textContent = mcpUrl;
+
     $("mcp-endpoint-code").textContent = mcpUrl;
     $("mcp-config-snippet").textContent = JSON.stringify({
       mcpServers: {
@@ -1221,11 +1725,27 @@
     }, null, 2);
 
     $("chat-ex-1").textContent =
-      `Use RSI Library launch_dl_loop(template="fraud-classifier", gpu="L4"), wait until it finishes, then test it with predict_model on "6 failed card attempts via VPN for $4000 gift cards".`;
+      `Using RSI Library MCP, call run_gpu_trial(loop="autoresearch", gpu="L4", hypothesis="Baseline Transformer", code=...) to measure my training script, then propose 3 targeted mutations passing the same job_id and return the verified diff, share_url, and download_url.`;
     $("chat-ex-2").textContent =
-      `Use RSI Library launch_dl_loop(template="swiglu-kernel", gpu="L4") and return the verified speedup, diff, and kernel.py download link.`;
+      `Use RSI Library run_gpu_trial(loop="kernel-evolve", gpu="L4", reference_code=..., candidate_code=...) to write and benchmark a fused @triton.jit SwiGLU kernel until it beats 8x speedup with torch.allclose verified.`;
     $("chat-ex-3").textContent =
-      `Use RSI Library launch_dl_loop(template="sphere-packing-math", gpu="L4") and show me the verified energy reduction and proof URL.`;
+      `Use RSI Library launch_dl_loop(template="sphere-packing-math", gpu="L4") and show me the verified energy reduction, Live Canvas proof URL, and downloadable winner.`;
+
+    if (state.activeCurlLoop === "gpu-trial") {
+      const sample = {
+        loop: "autoresearch",
+        gpu: "L4",
+        hypothesis: "Switch SGD to AdamW + CosineAnnealingLR",
+        time_budget_sec: 20,
+        code: "import json, torch\\n# ... train on cuda and evaluate holdout ...\\nprint('RSI_RESULT:' + json.dumps({'val_loss': 0.142}))",
+      };
+      $("curl-snippet").textContent =
+        `curl -X POST ${origin}/v1/gpu/trial \\\n` +
+        `  -H "Authorization: Bearer ${key}" \\\n` +
+        `  -H "Content-Type: application/json" \\\n` +
+        `  -d '${JSON.stringify(sample, null, 2)}'`;
+      return;
+    }
 
     if (state.activeCurlLoop === "predict") {
       const sampleJob = (state.activeJob && state.activeJob.predict_url)
@@ -1244,7 +1764,7 @@
       "swiglu-kernel": { template: "swiglu-kernel", gpu: "L4" },
       "sphere-packing-math": { template: "sphere-packing-math", gpu: "L4" },
     };
-    const body = bodies[state.activeCurlLoop] || bodies["fraud-classifier"];
+    const body = bodies[state.activeCurlLoop] || bodies["swiglu-kernel"];
     $("curl-snippet").textContent =
       `curl -X POST ${origin}/v1/optimize \\\n` +
       `  -H "Authorization: Bearer ${key}" \\\n` +
@@ -1456,13 +1976,23 @@
       return;
     }
     try {
-      const data = await api("/v1/jobs?limit=30");
+      const data = await api("/v1/jobs?limit=50");
       list.innerHTML = "";
       if (!data.jobs || !data.jobs.length) {
         list.innerHTML = `<p class="muted small-text">No runs yet.</p>`;
         return;
       }
+
+      // Group jobs by canvas_id while preserving newest-first ordering
+      const canvasGroups = new Map();
       for (const j of data.jobs) {
+        const cid = j.canvas_id || j.id;
+        if (!canvasGroups.has(cid)) canvasGroups.set(cid, []);
+        canvasGroups.get(cid).push(j);
+      }
+
+      for (const [cid, group] of canvasGroups.entries()) {
+        const j = group[0]; // newest job in this canvas
         const req = j.request || {};
         const res = j.result || {};
         const loopId = req.loop || req.method || "prompt";
@@ -1483,6 +2013,12 @@
           gPill.textContent = req.gpu;
           meta.appendChild(gPill);
         }
+        if (group.length > 1) {
+          const brPill = document.createElement("span");
+          brPill.className = "pill evo-pill";
+          brPill.textContent = `${group.length} branches`;
+          meta.appendChild(brPill);
+        }
         const sPill = document.createElement("span");
         sPill.className = `pill ${j.state === "succeeded" && res.accepted ? "live" : j.state === "failed" ? "err" : ""}`;
         sPill.textContent = j.state === "succeeded" ? (res.accepted ? "winner" : "done") : j.state;
@@ -1496,8 +2032,10 @@
         const metricStr = typeof bVal === "number" && typeof cVal === "number"
           ? `${formatMetric(bVal, mName)} → ${formatMetric(cVal, mName)}`
           : j.id;
-        const gpuStr = res.gpu_seconds_total ? ` · ${res.gpu_seconds_total}s` : "";
-        const costStr = j.usage && j.usage.spent_microusd ? ` · ${usd(j.usage.spent_microusd)}` : "";
+        const totalGpu = group.reduce((acc, item) => acc + Number((item.result && item.result.gpu_seconds_total) || 0), 0);
+        const totalCost = group.reduce((acc, item) => acc + Number((item.usage && item.usage.spent_microusd) || 0), 0);
+        const gpuStr = totalGpu > 0 ? ` · ${totalGpu.toFixed(1)}s` : "";
+        const costStr = totalCost > 0 ? ` · ${usd(totalCost)}` : "";
         sub.textContent = `${metricStr}${gpuStr}${costStr}`;
         main.append(meta, sub);
 
@@ -1507,17 +2045,17 @@
         const openBtn = document.createElement("button");
         openBtn.type = "button";
         openBtn.className = j.predict_url ? "btn primary small" : "btn secondary small";
-        openBtn.textContent = j.predict_url ? "Test Live" : "Open";
+        openBtn.textContent = group.length > 1 ? "Open Canvas" : (j.predict_url ? "Canvas & Test" : "Open Canvas");
         openBtn.addEventListener("click", async () => {
-          const full = await api(`/v1/jobs/${j.id}`);
-          const matchedTmpl = state.gallery.find((m) => m.id === (full.request && full.request.template))
-            || state.gallery.find((m) => m.loop === (full.request && (full.request.loop || full.request.method)))
+          const canvasData = await api(`/v1/canvases/${cid}`);
+          const matchedTmpl = state.gallery.find((m) => m.id === canvasData.template)
+            || state.gallery.find((m) => m.loop === canvasData.loop)
             || state.gallery[0];
           switchTab("loops");
           if (matchedTmpl) openStudioForTemplate(matchedTmpl, { resetResult: false });
-          renderJob(full);
-          if (full.state === "queued" || full.state === "running") pollJob(full.id);
-          else if (full.predict_url) $("playground-input").focus();
+          state.canvasEtag = null;
+          renderCanvasState(canvasData);
+          if (canvasData.any_running) pollCanvas(cid);
         });
         actions.appendChild(openBtn);
 
@@ -1547,7 +2085,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Public Shared Proof Page (/runs/shr_...)
+  // Public Shared Proof Page (/runs/shr_...) — Read-Only Interactive Canvas
   // -------------------------------------------------------------------------
 
   async function renderSharePage(shareId) {
@@ -1570,6 +2108,44 @@
       $("share-sub").textContent = isDl
         ? `${res.gpu_name || data.gpu || "Cloud GPU"} · ${res.gpu_seconds_total || 0}s`
         : "Verified holdout result";
+
+      const remixBtn = $("share-remix-btn");
+      if (remixBtn) {
+        remixBtn.hidden = false;
+        remixBtn.href = data.template ? `/?remix=${encodeURIComponent(data.template)}` : "/";
+      }
+
+      // Mount interactive read-only Live Canvas above the proof card!
+      const canvasWrap = $("share-canvas-wrap");
+      const nodeDetail = $("share-node-detail");
+      if (data.canvas && Array.isArray(data.canvas.nodes) && data.canvas.nodes.length && window.RSICanvas) {
+        canvasWrap.hidden = false;
+        state.shareCanvas = window.RSICanvas.createCanvas($("share-canvas-mount"), {
+          readOnly: true,
+          onSelectNode: (node) => {
+            nodeDetail.hidden = false;
+            nodeDetail.innerHTML = "";
+            const top = document.createElement("div");
+            top.className = "label-row";
+            const ttl = document.createElement("strong");
+            ttl.textContent = `${node.label || `Round ${node.trial_id}`} — ${node.plain_summary || node.hypothesis || ""}`;
+            const score = document.createElement("span");
+            score.className = "pill live mono";
+            score.textContent = typeof node.metric === "number" ? formatMetric(node.metric, node.metric_name || metricName) : (node.status || "");
+            top.append(ttl, score);
+            nodeDetail.appendChild(top);
+            if (node.diff) {
+              const pre = document.createElement("pre");
+              pre.className = "diff-box mt-8";
+              renderDiff(pre, node.diff);
+              nodeDetail.appendChild(pre);
+            }
+          },
+        });
+        state.shareCanvas.render(data.canvas);
+      } else {
+        canvasWrap.hidden = true;
+      }
 
       card.innerHTML = "";
       const banner = document.createElement("div");
@@ -1616,6 +2192,7 @@
         card.appendChild(curveCard);
       }
 
+      const winnerObj = res.winner || res.artifact;
       if (res.checkpoint_id) {
         const blk = document.createElement("div");
         blk.className = "result-block";
@@ -1626,14 +2203,14 @@
         pre.textContent = loraSnippetText(res.base_model || data.base_model || "Qwen/Qwen2.5-0.5B-Instruct", res.download_filename || `${res.checkpoint_id}.zip`);
         blk.append(h3, pre);
         card.appendChild(blk);
-      } else if (res.winner_code || (res.winner && res.winner.text)) {
+      } else if (res.winner_code || (winnerObj && winnerObj.text)) {
         const blk = document.createElement("div");
         blk.className = "result-block";
         const h3 = document.createElement("h3");
         h3.textContent = res.download_filename || "Winning Prompt";
         const pre = document.createElement("pre");
         pre.className = "code-box";
-        pre.textContent = res.winner_code || res.winner.text;
+        pre.textContent = res.winner_code || winnerObj.text;
         blk.append(h3, pre);
         card.appendChild(blk);
       }
@@ -1686,10 +2263,30 @@
     }
   }
 
+  function wireSegGroup(groupId, onChange) {
+    const group = $(groupId);
+    if (!group) return;
+    group.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setSegActive(groupId, btn.dataset.value);
+        onChange(btn.dataset.value);
+      });
+    });
+  }
+
   function wireEvents() {
     document.querySelectorAll(".tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
+
+    const heroConnectBtn = $("hero-connect-btn");
+    if (heroConnectBtn) {
+      heroConnectBtn.addEventListener("click", () => switchTab("connect"));
+    }
+    const heroMcpEl = $("hero-mcp-url");
+    if (heroMcpEl) {
+      heroMcpEl.textContent = `${window.location.origin}/mcp`;
+    }
 
     document.querySelectorAll("#gallery-filters .chip").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1705,6 +2302,114 @@
     });
 
     $("back-to-gallery-btn").addEventListener("click", showGalleryHome);
+
+    // Collapse/Expand left setup rail so canvas gets full focus
+    $("toggle-setup-btn").addEventListener("click", () => {
+      state.setupCollapsed = !state.setupCollapsed;
+      $("canvas-workspace").classList.toggle("setup-collapsed", state.setupCollapsed);
+      $("toggle-setup-btn").textContent = state.setupCollapsed ? "Show Setup" : "Hide Setup";
+      if (state.canvas) setTimeout(() => state.canvas.fit(), 80);
+    });
+
+    // Topbar Run button triggers the same launch form
+    $("topbar-run-btn").addEventListener("click", () => {
+      $("launch-form").requestSubmit();
+    });
+
+    // Beginner-Friendly Visual DL Preset Controls
+    wireSegGroup("sp-size-group", (val) => {
+      if ($("ft-base-model")) $("ft-base-model").value = val;
+    });
+    wireSegGroup("sp-intensity-group", (val) => {
+      state.uxPreset.intensity = val;
+      const loop = state.activeTemplate ? state.activeTemplate.loop : "selfplay-sft";
+      if (loop === "rlvr-grpo") {
+        $("ft-steps").value = val === "quick" ? "4" : val === "deep" ? "8" : "6";
+      } else {
+        $("ft-epochs").value = val === "quick" ? "4" : val === "deep" ? "9" : "6";
+      }
+      updateCostEstimate();
+    });
+
+    wireSegGroup("ke-workload-group", (val) => {
+      state.uxPreset.workload = val;
+      if (WORKLOAD_SHAPES[val]) $("ke-shapes").value = JSON.stringify(WORKLOAD_SHAPES[val]);
+    });
+    wireSegGroup("ke-precision-group", (val) => {
+      $("ke-dtype").value = val;
+    });
+    document.querySelectorAll("#ke-strategy-chips .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#ke-strategy-chips .chip").forEach((c) => c.classList.toggle("active", c === btn));
+        state.uxPreset.strategy = btn.dataset.strategy || "";
+        $("ke-goal").value = btn.dataset.strategy || "";
+      });
+    });
+
+    document.querySelectorAll("#ar-goal-chips .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#ar-goal-chips .chip").forEach((c) => c.classList.toggle("active", c === btn));
+        $("ar-goal").value = btn.dataset.goal || "";
+      });
+    });
+    wireSegGroup("ar-capacity-group", (val) => {
+      state.uxPreset.capacity = val;
+    });
+    wireSegGroup("ar-explore-group", (val) => {
+      state.uxPreset.exploration = val;
+    });
+    $("ar-budget-slider").addEventListener("input", (e) => {
+      const val = e.target.value;
+      $("ar-budget-sec").value = val;
+      updateArBudgetLabel(val);
+      updateCostEstimate();
+    });
+    $("ar-budget-sec").addEventListener("input", (e) => {
+      const v = Math.max(10, Math.min(45, Number(e.target.value || 15)));
+      $("ar-budget-slider").value = String(v);
+      updateArBudgetLabel(e.target.value);
+    });
+
+    wireSegGroup("prompt-depth-group", (val) => {
+      $("prompt-trials").value = val;
+    });
+
+    // Bulk Paste Examples helper
+    $("paste-examples-btn").addEventListener("click", () => {
+      $("paste-examples-box").hidden = !$("paste-examples-box").hidden;
+      if (!$("paste-examples-box").hidden) $("paste-examples-input").focus();
+    });
+    $("cancel-paste-btn").addEventListener("click", () => {
+      $("paste-examples-box").hidden = true;
+    });
+    $("apply-paste-btn").addEventListener("click", () => {
+      const raw = $("paste-examples-input").value.trim();
+      if (!raw) return;
+      let added = 0;
+      for (const line of raw.split("\n")) {
+        const clean = line.trim();
+        if (!clean) continue;
+        const parts = clean.includes("=>")
+          ? clean.split("=>")
+          : clean.includes("\t")
+          ? clean.split("\t")
+          : clean.split(",");
+        if (parts.length >= 2) {
+          const inp = parts[0].trim();
+          const out = parts.slice(1).join(clean.includes("=>") ? "=>" : ",").trim();
+          if (inp && out) {
+            addExampleRow(inp, out);
+            added += 1;
+          }
+        }
+      }
+      if (added > 0) {
+        state.customExamplesDirty = true;
+        $("paste-examples-input").value = "";
+        $("paste-examples-box").hidden = true;
+        showBanner(`Added ${added} training example${added === 1 ? "" : "s"}.`, "ok");
+      }
+    });
 
     $("add-example-btn").addEventListener("click", () => {
       addExampleRow("", "");
@@ -1724,6 +2429,12 @@
     $("gpu-tier-select").addEventListener("change", updateCostEstimate);
     $("dl-trials").addEventListener("input", updateCostEstimate);
     $("launch-form").addEventListener("submit", submitLaunch);
+
+    // Live Steering, Branching, Preview, and 1-Click Teach From Mistake
+    $("live-steer-bar").addEventListener("submit", submitLiveSteer);
+    $("branch-form").addEventListener("submit", submitBranch);
+    $("branch-preview-btn").addEventListener("click", runBranchPreview);
+    $("teach-mistake-form").addEventListener("submit", submitTeachMistake);
 
     $("playground-form").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -1756,9 +2467,14 @@
     });
 
     $("cancel-btn").addEventListener("click", async () => {
-      if (!state.activeJob) return;
+      const targetId = (state.activeCanvas && state.activeCanvas.active_job_id) || (state.activeJob && state.activeJob.id);
+      if (!targetId) return;
       try {
-        renderJob(await api(`/v1/jobs/${state.activeJob.id}/cancel`, { method: "POST" }));
+        await api(`/v1/jobs/${targetId}/cancel`, { method: "POST" });
+        state.canvasEtag = null;
+        if (state.activeCanvas && state.activeCanvas.canvas_id) {
+          pollCanvas(state.activeCanvas.canvas_id, { force: true });
+        }
       } catch (err) {
         showBanner(err.message, "warn");
       }
@@ -1777,7 +2493,7 @@
       if (!url) return;
       await navigator.clipboard.writeText(url);
       $("copy-share-btn").textContent = "Copied!";
-      setTimeout(() => { $("copy-share-btn").textContent = "Share Proof"; }, 1600);
+      setTimeout(() => { $("copy-share-btn").textContent = "Share Canvas"; }, 1600);
     });
 
     $("balance-pill").addEventListener("click", () => switchTab("runs"));
@@ -1877,6 +2593,12 @@
 
     if (state.apiKey) {
       await refreshSession();
+    }
+
+    const remixId = params.get("remix");
+    if (remixId && state.gallery.length) {
+      const found = state.gallery.find((m) => m.id === remixId);
+      if (found) openStudioForTemplate(found);
     }
   }
 

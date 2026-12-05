@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Browse 18 self-improving AI models — train custom LoRAs, fuse Triton GPU kernels, evolve PyTorch models, and test winners live.">
-  <title>RSI Library — Self-Improving AI Gallery</title>
+  <meta name="description" content="Serverless GPU Optimization Lab for coding agents — connect Claude Code, Cursor, or Codex via MCP to $0-idle Modal GPUs (T4–A100) for verifiable PyTorch, Triton kernel & LoRA optimization loops.">
+  <title>RSI Library — Serverless GPU Optimization Lab for Coding Agents</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M7 22l6-12 5 7 7-10' fill='none' stroke='%2322c55e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for AI assistants">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/canvas.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -25,9 +26,9 @@
       </div>
 
       <nav id="main-nav" class="tabs" aria-label="Primary">
-        <button type="button" class="tab active" data-tab="loops">Gallery</button>
-        <button type="button" class="tab" data-tab="connect">Chat &amp; API</button>
-        <button type="button" class="tab" data-tab="runs">My Models &amp; Credits</button>
+        <button type="button" class="tab active" data-tab="loops">GPU Lab &amp; Benchmarks</button>
+        <button type="button" class="tab" data-tab="connect">MCP &amp; API</button>
+        <button type="button" class="tab" data-tab="runs">Runs &amp; Credits</button>
       </nav>
 
       <div class="header-right">
@@ -57,11 +58,18 @@
     <section id="share-view" class="share-view" hidden>
       <div class="share-head">
         <div>
-          <p class="eyebrow">Verified Proof</p>
+          <p class="eyebrow">Verified Live Canvas Proof</p>
           <h1 id="share-title">Experiment Result</h1>
           <p id="share-sub" class="muted small-text"></p>
         </div>
-        <a href="/" class="btn primary">Browse Gallery &rarr;</a>
+        <div class="btn-row">
+          <a id="share-remix-btn" href="/" class="btn primary" hidden>Remix on My Canvas &rarr;</a>
+          <a href="/" class="btn secondary">Browse Gallery</a>
+        </div>
+      </div>
+      <div id="share-canvas-wrap" class="share-canvas-wrap" hidden>
+        <div id="share-canvas-mount" class="live-canvas-mount share-canvas-mount"></div>
+        <div id="share-node-detail" class="card mt-12" hidden></div>
       </div>
       <div id="share-card" class="card"></div>
     </section>
@@ -74,21 +82,28 @@
       <!-- ================================================================ -->
       <section id="tab-loops" class="tab-panel">
 
-        <!-- VIEW A: Full Clean 18-Model Gallery -->
+        <!-- VIEW A: MCP GPU Lab Hero + Starter Benchmarks -->
         <div id="gallery-home">
           <header class="hero">
-            <h1>Pick a self-improving AI. Press Run.</h1>
-            <p class="hero-sub">18 live cloud GPU &amp; prompt models &mdash; click any card to train, optimize, and test live.</p>
+            <p class="eyebrow">MCP-First Serverless GPU Lab &middot; $0 Idle on Modal</p>
+            <h1>Serverless GPU optimization lab for coding agents.</h1>
+            <p class="hero-sub">Give Claude Code, Cursor &amp; AI agents verifiable NVIDIA GPUs (T4&ndash;A100) over MCP &mdash; run custom <code>run_gpu_trial</code> mutations or autonomous loops, inspect live evolution trees, and ship downloadable winners.</p>
+
+            <div class="copy-bar mt-10" style="max-width:560px;margin-inline:auto;">
+              <code id="hero-mcp-url">https://rsilibrary.xyz/mcp</code>
+              <button type="button" class="btn ghost small copy-target" data-copy="hero-mcp-url">Copy MCP URL</button>
+              <button type="button" class="btn primary small" id="hero-connect-btn">Connect Agent &rarr;</button>
+            </div>
 
             <div class="gallery-toolbar">
-              <div class="filter-bar" id="gallery-filters" role="group" aria-label="Filter models">
-                <button type="button" class="chip active" data-filter="all">All</button>
-                <button type="button" class="chip" data-filter="train">Train Custom AI</button>
-                <button type="button" class="chip" data-filter="kernels">GPU Kernels</button>
-                <button type="button" class="chip" data-filter="research">ML &amp; Math</button>
+              <div class="filter-bar" id="gallery-filters" role="group" aria-label="Filter starter benchmarks">
+                <button type="button" class="chip active" data-filter="all">All Benchmarks</button>
+                <button type="button" class="chip" data-filter="research">PyTorch &amp; Math</button>
+                <button type="button" class="chip" data-filter="kernels">Triton Kernels</button>
+                <button type="button" class="chip" data-filter="train">LoRA Fine-Tuning</button>
                 <button type="button" class="chip" data-filter="prompt">Prompts</button>
               </div>
-              <input id="gallery-search" type="search" class="gallery-search" placeholder="Search models (e.g. fraud, json, softmax, math)...">
+              <input id="gallery-search" type="search" class="gallery-search" placeholder="Search starter benchmarks (e.g. erdos, swiglu, transformer, fraud)...">
             </div>
           </header>
 
@@ -96,40 +111,87 @@
           <p id="gallery-empty" class="muted small-text mt-14" hidden>No matching models. Try clearing your search.</p>
         </div>
 
-        <!-- VIEW B: Focused Run Studio (opens when user clicks any Gallery card!) -->
-        <div id="run-studio" hidden>
+        <!-- VIEW B: Live RSI Canvas Studio (opens when user clicks any Gallery card!) -->
+        <div id="run-studio" class="canvas-studio" hidden>
           <div class="studio-topbar">
-            <button id="back-to-gallery-btn" type="button" class="btn ghost small">&larr; All Models</button>
+            <div class="studio-left-head">
+              <button id="back-to-gallery-btn" type="button" class="btn ghost small">&larr; All Models</button>
+              <button id="toggle-setup-btn" type="button" class="btn ghost small" title="Show or hide setup controls">Hide Setup</button>
+              <div class="studio-title-inline">
+                <strong id="studio-bar-title">Support Ticket Triage</strong>
+                <span id="studio-tag" class="pill gpu"></span>
+                <span id="studio-proof" class="pill live mono"></span>
+              </div>
+            </div>
             <div class="studio-meta">
-              <span id="studio-tag" class="pill gpu"></span>
-              <span id="studio-proof" class="pill live mono"></span>
+              <span id="cost-estimate" class="pill mono">~$0.02</span>
+              <button id="topbar-run-btn" type="button" class="btn primary small">Run Free &rarr;</button>
             </div>
           </div>
 
-          <div class="split-grid">
-            <!-- Left: Minimal Runner -->
-            <form id="launch-form" class="card composer">
+          <div id="canvas-workspace" class="canvas-workspace">
+            <!-- ZONE 1 (LEFT RAIL): Beginner-Friendly DL Setup & Visual Presets -->
+            <form id="launch-form" class="card composer studio-rail">
               <div class="runner-head">
                 <div>
+                  <p class="eyebrow no-margin">Easy DL Setup</p>
                   <h2 id="runner-title">Support Ticket Triage</h2>
                   <p id="runner-sub" class="muted small-text"></p>
                 </div>
-                <span id="cost-estimate" class="pill mono">~$0.02</span>
               </div>
 
-              <!-- Panel A: Train Custom AI (Visual Input -> Answer Table) -->
+              <!-- Panel A: Train Custom AI (No-Code Presets + Visual Input -> Answer Table) -->
               <div id="panel-specialist" class="mode-panel">
                 <div class="field">
-                  <label for="sp-instruction">Instruction</label>
-                  <input id="sp-instruction" type="text" placeholder="What should your AI output?">
+                  <label>AI Brain Size</label>
+                  <div class="seg-group" id="sp-size-group" role="group" aria-label="AI size">
+                    <button type="button" class="seg-btn active" data-value="Qwen/Qwen2.5-0.5B-Instruct">
+                      <strong>Compact</strong><span>0.5B · Fast</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="Qwen/Qwen2.5-1.5B-Instruct">
+                      <strong>Balanced</strong><span>1.5B · Smart</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="Qwen/Qwen2.5-3B-Instruct">
+                      <strong>Pro</strong><span>3B · Best</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field mt-10">
+                  <label>Training Style</label>
+                  <div class="seg-group" id="sp-intensity-group" role="group" aria-label="Training intensity">
+                    <button type="button" class="seg-btn" data-value="quick">
+                      <strong>Quick</strong><span>Fast &amp; safe</span>
+                    </button>
+                    <button type="button" class="seg-btn active" data-value="balanced">
+                      <strong>Balanced</strong><span>Recommended</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="deep">
+                      <strong>Deep Study</strong><span>Higher rank</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field mt-10">
+                  <label for="sp-instruction">What should your AI do?</label>
+                  <input id="sp-instruction" type="text" placeholder="Describe the output in plain English...">
                 </div>
 
                 <div class="field mt-10">
                   <div class="label-row">
-                    <label>Examples</label>
+                    <label>Teach by Examples</label>
                     <div class="btn-row">
                       <button id="add-example-btn" type="button" class="btn ghost small">+ Row</button>
+                      <button id="paste-examples-btn" type="button" class="btn ghost small">Paste</button>
                       <button id="reset-examples-btn" type="button" class="btn ghost small">Reset</button>
+                    </div>
+                  </div>
+                  <div id="paste-examples-box" class="subcard mt-6" hidden>
+                    <label for="paste-examples-input" class="small-text">Paste lines as <code>Input =&gt; Answer</code> (one per line)</label>
+                    <textarea id="paste-examples-input" rows="3" placeholder="Card billed twice! => T1-FIN&#10;Reset my password => T2-IAM"></textarea>
+                    <div class="btn-row">
+                      <button id="apply-paste-btn" type="button" class="btn primary small">Add rows</button>
+                      <button id="cancel-paste-btn" type="button" class="btn ghost small">Cancel</button>
                     </div>
                   </div>
                   <div class="examples-head">
@@ -141,17 +203,58 @@
                 </div>
               </div>
 
-              <!-- Panel B: GPU Kernels -->
+              <!-- Panel B: GPU Kernels (Beginner Workload & Precision Controls) -->
               <div id="panel-speedup" class="mode-panel" hidden>
                 <div class="starter-pill-box">
                   <strong id="ke-starter-label">Starter ready:</strong> <span id="ke-starter-desc">Fused Triton GPU kernel</span>
                 </div>
+
                 <div class="field mt-10">
-                  <label for="ke-goal">Goal</label>
-                  <input id="ke-goal" type="text" placeholder="Fuse into a fast GPU kernel">
+                  <label>Workload Size</label>
+                  <div class="seg-group" id="ke-workload-group" role="group" aria-label="Workload size">
+                    <button type="button" class="seg-btn" data-value="small">
+                      <strong>Small</strong><span>Light ops</span>
+                    </button>
+                    <button type="button" class="seg-btn active" data-value="standard">
+                      <strong>LLM Scale</strong><span>Standard</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="heavy">
+                      <strong>Heavy</strong><span>Large batch</span>
+                    </button>
+                  </div>
                 </div>
+
+                <div class="field mt-10">
+                  <label>Math Precision</label>
+                  <div class="seg-group" id="ke-precision-group" role="group" aria-label="Precision">
+                    <button type="button" class="seg-btn active" data-value="float16">
+                      <strong>Fast</strong><span>FP16</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="bfloat16">
+                      <strong>AI Native</strong><span>BF16</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="float32">
+                      <strong>Exact</strong><span>FP32</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field mt-10">
+                  <label>Optimization Focus</label>
+                  <div class="chip-row" id="ke-strategy-chips">
+                    <button type="button" class="chip active" data-strategy="Fuse memory passes into one fast GPU kernel">Fuse Memory</button>
+                    <button type="button" class="chip" data-strategy="Maximize peak GPU throughput and warp occupancy">Max Speed</button>
+                    <button type="button" class="chip" data-strategy="Prioritize tightest numerical accuracy with safe speedups">Strict Match</button>
+                  </div>
+                </div>
+
+                <div class="field mt-10">
+                  <label for="ke-goal">Plain-English Goal</label>
+                  <input id="ke-goal" type="text" placeholder="e.g., Fuse into a fast single-pass GPU kernel">
+                </div>
+
                 <details class="drawer mt-10">
-                  <summary><span>Edit Python function</span><span class="muted small-text">Optional</span></summary>
+                  <summary><span>Inspect / edit Python op</span><span class="muted small-text">Optional</span></summary>
                   <div class="drawer-body">
                     <div class="field">
                       <label for="ke-ref">Reference (<code>reference_op</code>)</label>
@@ -165,21 +268,71 @@
                 </details>
               </div>
 
-              <!-- Panel C: ML & Math Auto-Research -->
+              <!-- Panel C: ML & Math Auto-Research (Zero-Code Visual Knobs) -->
               <div id="panel-model" class="mode-panel" hidden>
                 <div class="starter-pill-box">
-                  <strong id="ar-starter-label">Starter ready:</strong> <span id="ar-starter-desc">PyTorch GPU script</span>
+                  <strong id="ar-starter-label">Starter ready:</strong> <span id="ar-starter-desc">PyTorch GPU model</span>
                 </div>
+
                 <div class="field mt-10">
-                  <label for="ar-goal">Goal</label>
-                  <input id="ar-goal" type="text" placeholder="Minimize held-out error">
+                  <label>What should the AI focus on?</label>
+                  <div class="chip-row" id="ar-goal-chips">
+                    <button type="button" class="chip active" data-goal="Minimize held-out error as much as possible">Max Accuracy</button>
+                    <button type="button" class="chip" data-goal="Converge much faster with a better optimizer and LR schedule">Faster Learning</button>
+                    <button type="button" class="chip" data-goal="Keep the model compact and lightweight while lowering error">Smaller Model</button>
+                    <button type="button" class="chip" data-goal="Reduce overfitting with better normalization and regularization">Less Overfitting</button>
+                  </div>
                 </div>
+
+                <div class="field mt-10">
+                  <label>Model Capacity</label>
+                  <div class="seg-group" id="ar-capacity-group" role="group" aria-label="Model capacity">
+                    <button type="button" class="seg-btn" data-value="small">
+                      <strong>Light</strong><span>Compact</span>
+                    </button>
+                    <button type="button" class="seg-btn active" data-value="medium">
+                      <strong>Balanced</strong><span>Auto</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="large">
+                      <strong>Large</strong><span>Deeper</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field mt-10">
+                  <label>AI Creativity</label>
+                  <div class="seg-group" id="ar-explore-group" role="group" aria-label="Exploration style">
+                    <button type="button" class="seg-btn" data-value="safe">
+                      <strong>Safe</strong><span>Steady</span>
+                    </button>
+                    <button type="button" class="seg-btn active" data-value="balanced">
+                      <strong>Balanced</strong><span>Smart</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="bold">
+                      <strong>Bold</strong><span>Big leaps</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field mt-10">
+                  <div class="label-row">
+                    <label for="ar-budget-slider">Training Time / Round</label>
+                    <span id="ar-budget-label" class="mono small-text muted">15s · Quick</span>
+                  </div>
+                  <input id="ar-budget-slider" type="range" min="10" max="45" step="5" value="15" class="range-slider">
+                </div>
+
+                <div class="field mt-10">
+                  <label for="ar-goal">Plain-English Direction</label>
+                  <input id="ar-goal" type="text" placeholder="e.g., Try AdamW with cosine decay or a deeper network">
+                </div>
+
                 <details class="drawer mt-10">
-                  <summary><span>Edit <code>train.py</code></span><span class="muted small-text">Optional</span></summary>
+                  <summary><span>Inspect / edit <code>train.py</code></span><span class="muted small-text">Optional</span></summary>
                   <div class="drawer-body">
                     <textarea id="ar-code" rows="8" spellcheck="false"></textarea>
                     <div class="field">
-                      <label for="ar-budget-sec">Seconds per round</label>
+                      <label for="ar-budget-sec">Exact seconds per round</label>
                       <input id="ar-budget-sec" type="number" min="8" max="120" step="2" value="15">
                     </div>
                   </div>
@@ -189,30 +342,50 @@
               <!-- Panel D: Prompt Upgrader -->
               <div id="panel-prompt" class="mode-panel" hidden>
                 <div class="field">
-                  <label for="prompt-input">Prompt</label>
+                  <label for="prompt-input">Starting Prompt</label>
                   <textarea id="prompt-input" rows="4" spellcheck="false" placeholder="Paste your prompt..."></textarea>
                 </div>
                 <div class="field mt-10">
-                  <label for="prompt-goal">Goal</label>
-                  <input id="prompt-goal" type="text" placeholder="What should improve?">
+                  <label for="prompt-goal">What should improve?</label>
+                  <input id="prompt-goal" type="text" placeholder="Describe what mistakes to fix in plain English...">
                   <p class="hint">
                     <span id="cases-badge" class="inline-badge">Ready</span>
                     <span id="cases-hint">Demo tests loaded.</span>
                   </p>
                 </div>
+                <div class="field mt-10">
+                  <label>Search Depth</label>
+                  <div class="seg-group" id="prompt-depth-group" role="group" aria-label="Search depth">
+                    <button type="button" class="seg-btn" data-value="2">
+                      <strong>Quick</strong><span>2 tries</span>
+                    </button>
+                    <button type="button" class="seg-btn active" data-value="4">
+                      <strong>Balanced</strong><span>4 tries</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-value="6">
+                      <strong>Thorough</strong><span>6 tries</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Shared Optional Plain-English Hint -->
+              <div class="field" id="initial-steer-wrap">
+                <label for="initial-steer-input">Optional AI Hint <span class="muted normal-weight">(plain English)</span></label>
+                <input id="initial-steer-input" type="text" placeholder="e.g., Prioritize accuracy on urgent lockouts...">
               </div>
 
               <!-- One Primary CTA -->
               <div class="launch-footer">
                 <button id="run-btn" type="submit" class="btn primary large full-width">Run Free on Cloud GPU &rarr;</button>
-                <span id="launch-sub" class="hint no-margin">Uses your free $1.00 credit &middot; No card needed</span>
+                <span id="launch-sub" class="hint no-margin">Uses your free $1.00 credit &middot; $0 idle when paused</span>
                 <p id="form-error" class="error-text" hidden role="alert"></p>
               </div>
 
-              <!-- Advanced Settings -->
+              <!-- Advanced Settings (Power Users Only — Collapsed by Default) -->
               <details class="drawer" id="advanced-drawer">
                 <summary>
-                  <span>Advanced</span>
+                  <span>Advanced &amp; Raw Settings</span>
                   <span id="adv-summary-tag" class="muted small-text">Auto (L4)</span>
                 </summary>
                 <div class="drawer-body">
@@ -343,43 +516,67 @@
               </details>
             </form>
 
-            <!-- Right: Live Results & Interactive Playground -->
-            <section class="card result-panel" aria-live="polite">
+            <!-- ZONE 2 (CENTER STAGE): Interactive Live RSI Canvas -->
+            <section class="canvas-stage-wrap" aria-label="Live RSI Evolution Canvas">
+              <div id="live-canvas-mount" class="live-canvas-mount"></div>
+
+              <!-- Docked Mini Score Curve (toggles automatically once points exist) -->
+              <div id="curve-block" class="canvas-mini-curve" hidden>
+                <div class="curve-head">
+                  <span id="curve-title" class="eyebrow no-margin">Score Curve</span>
+                  <span id="curve-meta" class="mono muted small-text"></span>
+                </div>
+                <div id="curve-chart" class="curve-svg-wrap"></div>
+              </div>
+
+              <!-- Floating Mid-Run Live Steer Bar (visible while any branch is running) -->
+              <form id="live-steer-bar" class="live-steer-bar" hidden>
+                <span class="steer-pulse" aria-hidden="true"></span>
+                <input id="live-steer-input" type="text" placeholder="Steer next round live (e.g. 'Try AdamW + cosine decay' or 'Focus on billing lockouts')...">
+                <button id="live-steer-btn" type="submit" class="btn primary small">Steer &rarr;</button>
+                <button id="cancel-btn" type="button" class="btn ghost small">Stop</button>
+                <span id="steer-queue-badge" class="pill live mono" hidden></span>
+              </form>
+            </section>
+
+            <!-- ZONE 3 (RIGHT DRAWER): Selected Node Inspector, Live Playground & Plain-English Branching -->
+            <aside class="card inspector-panel" aria-live="polite">
+              <!-- Empty / Pre-Run Welcome -->
               <div id="result-empty" class="empty-box">
-                <p class="eyebrow">Live Preview</p>
-                <h2 id="empty-title">Ready to run</h2>
-                <p id="empty-desc" class="muted small-text mt-6">Press Run to watch real GPU self-improvement live.</p>
+                <p class="eyebrow">Live Canvas Guide</p>
+                <h2 id="empty-title">Ready to evolve</h2>
+                <p id="empty-desc" class="muted small-text mt-6">Press Run to watch your AI evolve node-by-node on cloud GPU.</p>
                 <div class="how-grid mt-14">
                   <div class="how-step">
                     <span class="how-num">1</span>
                     <div>
-                      <strong id="how-1-title">Score baseline</strong>
-                      <p id="how-1-desc">Measure starting performance on unseen tests.</p>
+                      <strong id="how-1-title">Watch every round live</strong>
+                      <p id="how-1-desc">Each node shows what changed in plain English and its unseen test score.</p>
                     </div>
                   </div>
                   <div class="how-step">
                     <span class="how-num">2</span>
                     <div>
-                      <strong id="how-2-title">Self-improve on GPU</strong>
-                      <p id="how-2-desc">Train, fix mistakes, and keep only verified wins.</p>
+                      <strong id="how-2-title">Steer in plain English</strong>
+                      <p id="how-2-desc">Guide the next round live or click any node to branch a new idea.</p>
                     </div>
                   </div>
                   <div class="how-step">
                     <span class="how-num">3</span>
                     <div>
-                      <strong id="how-3-title">Test live &amp; deploy</strong>
-                      <p id="how-3-desc">Compare Before vs After and copy your hosted API.</p>
+                      <strong id="how-3-title">Test &amp; teach mistakes</strong>
+                      <p id="how-3-desc">Try your own inputs, fix any wrong answer in 1 click, or export.</p>
                     </div>
                   </div>
                 </div>
               </div>
 
+              <!-- Active / Completed Inspector -->
               <div id="result-live" hidden>
                 <div id="progress-box" class="progress-box" hidden>
                   <div class="progress-head">
                     <span class="spinner" aria-hidden="true"></span>
                     <strong id="progress-title">Starting cloud GPU...</strong>
-                    <button id="cancel-btn" type="button" class="btn ghost small">Stop</button>
                   </div>
                   <p id="progress-sub" class="muted small-text mt-6"></p>
                   <ul id="narrated-steps" class="story-steps mt-8"></ul>
@@ -387,12 +584,19 @@
 
                 <p id="run-error-box" class="error-text" hidden></p>
 
-                <div id="curve-block" class="curve-card" hidden>
-                  <div class="curve-head">
-                    <span id="curve-title" class="eyebrow no-margin">Progress</span>
-                    <span id="curve-meta" class="mono muted small-text"></span>
+                <!-- Selected Node Plain-English Summary Card -->
+                <div id="node-inspector-card" class="node-inspector-card" hidden>
+                  <div class="verdict-top">
+                    <div class="btn-row">
+                      <span id="ni-label" class="pill mono">Round 1</span>
+                      <span id="ni-status" class="pill live">Champion</span>
+                      <span id="ni-gpu" class="pill gpu" hidden></span>
+                    </div>
+                    <span id="m-cost" class="mono muted small-text"></span>
                   </div>
-                  <div id="curve-chart" class="curve-svg-wrap"></div>
+                  <p id="ni-summary" class="ni-summary"></p>
+                  <div id="ni-tags" class="cn-tags mt-6"></div>
+                  <div id="ni-steered-box" class="ni-steered-box mt-8" hidden></div>
                 </div>
 
                 <div id="proof-summary" hidden>
@@ -402,7 +606,6 @@
                         <span id="verdict-badge" class="pill"></span>
                         <span id="gpu-hw-badge" class="pill" hidden></span>
                       </div>
-                      <span id="m-cost" class="mono muted small-text"></span>
                     </div>
                     <div class="score-hero">
                       <div class="score-col">
@@ -419,7 +622,52 @@
                     <p id="verdict-note" class="verdict-note"></p>
                   </div>
 
-                  <!-- Interactive Live Playground -->
+                  <!-- Plain-English Branch Editor (Easily Editable DL from ANY Node!) -->
+                  <div id="branch-card" class="branch-card" hidden>
+                    <div class="label-row">
+                      <div>
+                        <span class="eyebrow no-margin">Edit &amp; Branch From This Node</span>
+                        <h3 id="branch-heading" class="playground-heading">Try a new idea in plain English</h3>
+                      </div>
+                      <span id="branch-cost-pill" class="pill mono">~$0.02</span>
+                    </div>
+                    <div id="branch-suggestion-chips" class="chip-row mt-8"></div>
+                    <form id="branch-form" class="mt-8">
+                      <textarea id="branch-steer-input" rows="2" placeholder="Tell the AI what to change next (e.g., 'Make it more accurate on urgent billing tickets' or 'Try a deeper model with cosine LR')..."></textarea>
+                      <div class="branch-controls mt-8">
+                        <div class="field">
+                          <label for="branch-rounds">Rounds</label>
+                          <select id="branch-rounds">
+                            <option value="1">1 round</option>
+                            <option value="2" selected>2 rounds</option>
+                            <option value="3">3 rounds</option>
+                            <option value="4">4 rounds</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="branch-intensity">Style</label>
+                          <select id="branch-intensity">
+                            <option value="quick">Quick &amp; safe</option>
+                            <option value="balanced" selected>Balanced</option>
+                            <option value="deep">Deep study</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div id="branch-extra-example-wrap" class="subcard mt-8" hidden>
+                        <span class="small-heading">Optional: teach 1 new example on this branch</span>
+                        <input id="branch-ex-in" type="text" placeholder="Example input...">
+                        <input id="branch-ex-out" type="text" placeholder="Desired right answer...">
+                      </div>
+                      <div id="branch-preview-box" class="branch-preview-box mt-8" hidden></div>
+                      <p id="branch-error" class="error-text mt-8" hidden></p>
+                      <div class="btn-row mt-8">
+                        <button id="branch-preview-btn" type="button" class="btn secondary small">Preview AI Plan</button>
+                        <button id="branch-run-btn" type="submit" class="btn primary small">Branch &amp; Evolve &rarr;</button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <!-- Interactive Live Playground + 1-Click Teach From Mistake -->
                   <div id="playground-block" class="playground-card" hidden>
                     <div class="label-row">
                       <div>
@@ -447,6 +695,15 @@
                     </div>
                     <p id="pg-meta" class="hint mono" hidden></p>
 
+                    <!-- 1-Click Teach From Mistake -->
+                    <form id="teach-mistake-form" class="teach-mistake-box mt-10" hidden>
+                      <label for="teach-expected-input" class="small-text">Answer not quite right? Teach the right answer &amp; branch a fix:</label>
+                      <div class="inline-form mt-6">
+                        <input id="teach-expected-input" type="text" placeholder="Type the exact answer you wanted..." required>
+                        <button id="teach-mistake-btn" type="submit" class="btn primary small">Teach &amp; Fix &rarr;</button>
+                      </div>
+                    </form>
+
                     <details class="drawer mt-10">
                       <summary><span>Hosted API (1-line curl)</span><span class="muted small-text">Copy</span></summary>
                       <div class="drawer-body">
@@ -457,25 +714,28 @@
                   </div>
 
                   <div class="proof-actions mt-12">
-                    <button id="copy-share-btn" type="button" class="btn primary">Share Proof</button>
-                    <button id="download-winner-btn" type="button" class="btn secondary" hidden>Download</button>
-                    <button id="copy-winner-btn" type="button" class="btn secondary">Copy</button>
-                  </div>
-
-                  <div id="winner-code-block" class="result-block" hidden>
-                    <h3 id="winner-heading">Winning code</h3>
-                    <pre id="winner-text" class="code-box"></pre>
+                    <button id="copy-share-btn" type="button" class="btn primary small">Share Canvas</button>
+                    <button id="download-winner-btn" type="button" class="btn secondary small" hidden>Download</button>
+                    <button id="copy-winner-btn" type="button" class="btn secondary small">Copy</button>
                   </div>
 
                   <div id="meta-learning-block" class="result-block" hidden>
                     <div id="meta-learning-card" class="subcard meta-card"></div>
                   </div>
 
+                  <!-- Layer 3: Technical Details (Collapsed for Beginners!) -->
                   <details class="drawer mt-12" id="tech-details-drawer">
-                    <summary><span>Diffs, rounds &amp; test details</span><span class="muted small-text">Details</span></summary>
+                    <summary><span>Code, diffs, rounds &amp; logs</span><span class="muted small-text">Technical</span></summary>
                     <div class="drawer-body">
+                      <div id="winner-code-block" hidden>
+                        <h3 id="winner-heading" class="small-heading mb-6">Winning code</h3>
+                        <pre id="winner-text" class="code-box small-code"></pre>
+                      </div>
+
+                      <div id="node-metrics-detail" class="subcard" hidden></div>
+
                       <div id="trial-inspector-block" hidden>
-                        <h3 class="small-heading mb-6">Rounds</h3>
+                        <h3 class="small-heading mb-6">All Rounds</h3>
                         <div id="trial-pills" class="trial-pills"></div>
                         <div id="trial-detail" class="subcard mt-8" hidden></div>
                       </div>
@@ -509,18 +769,18 @@
                   </details>
                 </div>
               </div>
-            </section>
+            </aside>
           </div>
         </div>
       </section>
 
       <!-- ================================================================ -->
-      <!-- TAB 2: CHAT & API                                                -->
+      <!-- TAB 2: MCP & API                                                 -->
       <!-- ================================================================ -->
       <section id="tab-connect" class="tab-panel" hidden>
         <div class="section-intro">
-          <h1>Use all 18 models from chat or code.</h1>
-          <p class="muted">One MCP server and one REST API for every model in the gallery.</p>
+          <h1>Connect Claude Code, Cursor &amp; Codex to serverless GPUs.</h1>
+          <p class="muted">One Streamable HTTP MCP server for agent-driven GPU trials (<code>run_gpu_trial</code>) and autonomous loops (<code>launch_dl_loop</code>).</p>
         </div>
 
         <div id="key-setup-card" class="card key-banner">
@@ -548,26 +808,26 @@
           </div>
 
           <div class="card">
-            <p class="eyebrow">Try in Chat</p>
-            <h2>Copy &amp; Paste Prompts</h2>
+            <p class="eyebrow">Try in Claude Code / Cursor</p>
+            <h2>Copy &amp; Paste Agent Prompts</h2>
             <div class="prompt-cards">
               <div class="subcard">
                 <div class="label-row">
-                  <strong class="small-heading">Train Fraud Classifier &amp; test live</strong>
+                  <strong class="small-heading">Agent-driven GPU trial loop (<code>run_gpu_trial</code>)</strong>
                   <button type="button" class="btn ghost small copy-target" data-copy="chat-ex-1">Copy</button>
                 </div>
                 <pre id="chat-ex-1" class="code-box small-code"></pre>
               </div>
               <div class="subcard">
                 <div class="label-row">
-                  <strong class="small-heading">Fuse SwiGLU GPU kernel</strong>
+                  <strong class="small-heading">Fuse SwiGLU Triton GPU kernel</strong>
                   <button type="button" class="btn ghost small copy-target" data-copy="chat-ex-2">Copy</button>
                 </div>
                 <pre id="chat-ex-2" class="code-box small-code"></pre>
               </div>
               <div class="subcard">
                 <div class="label-row">
-                  <strong class="small-heading">Optimize N=64 Sphere Packing</strong>
+                  <strong class="small-heading">Autonomous PyTorch / Math benchmark</strong>
                   <button type="button" class="btn ghost small copy-target" data-copy="chat-ex-3">Copy</button>
                 </div>
                 <pre id="chat-ex-3" class="code-box small-code"></pre>
@@ -579,12 +839,12 @@
             <div class="label-row">
               <div>
                 <p class="eyebrow">REST API</p>
-                <h2>Launch any gallery model by <code>template</code> ID</h2>
+                <h2>Run a direct GPU trial (<code>/v1/gpu/trial</code>) or autonomous loop</h2>
               </div>
               <div class="btn-row" id="curl-loop-chips">
-                <button type="button" class="chip active" data-curl="fraud-classifier">Fraud AI</button>
+                <button type="button" class="chip active" data-curl="gpu-trial">Direct GPU Trial</button>
                 <button type="button" class="chip" data-curl="swiglu-kernel">SwiGLU Kernel</button>
-                <button type="button" class="chip" data-curl="sphere-packing-math">Math Packing</button>
+                <button type="button" class="chip" data-curl="fraud-classifier">Fraud LoRA</button>
                 <button type="button" class="chip" data-curl="predict">Predict</button>
               </div>
             </div>
@@ -613,12 +873,12 @@
       </section>
 
       <!-- ================================================================ -->
-      <!-- TAB 3: MY MODELS & CREDITS                                       -->
+      <!-- TAB 3: RUNS & CREDITS                                            -->
       <!-- ================================================================ -->
       <section id="tab-runs" class="tab-panel" hidden>
         <div class="section-intro">
-          <h1>My Models &amp; Credits</h1>
-          <p class="muted">Test saved models, download weights, or add prepaid credits.</p>
+          <h1>Experiments &amp; Credits</h1>
+          <p class="muted">Inspect GPU trial histories, shareable proof links, downloadable winners, or top up prepaid credits.</p>
         </div>
 
         <div class="billing-grid">

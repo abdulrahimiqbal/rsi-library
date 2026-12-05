@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces (id),
     share_id TEXT,
+    canvas_id TEXT,
+    parent_job_id TEXT,
+    parent_trial_id INTEGER,
+    steering_queue TEXT,
     idempotency_key TEXT,
     request TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
@@ -90,6 +94,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (state, created_at);
 CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs (workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS jobs_canvas ON jobs (workspace_id, canvas_id, created_at);
 CREATE INDEX IF NOT EXISTS jobs_active_workspace ON jobs (workspace_id)
     WHERE state IN ('queued', 'running', 'cancel_requested');
 CREATE INDEX IF NOT EXISTS jobs_lease ON jobs (state, lease_until);
@@ -260,7 +265,17 @@ def _migrate(connection: sqlite3.Connection) -> None:
     job_cols = _table_columns(connection, "jobs")
     if "share_id" not in job_cols:
         connection.execute("ALTER TABLE jobs ADD COLUMN share_id TEXT")
+    if "canvas_id" not in job_cols:
+        connection.execute("ALTER TABLE jobs ADD COLUMN canvas_id TEXT")
+    if "parent_job_id" not in job_cols:
+        connection.execute("ALTER TABLE jobs ADD COLUMN parent_job_id TEXT")
+    if "parent_trial_id" not in job_cols:
+        connection.execute("ALTER TABLE jobs ADD COLUMN parent_trial_id INTEGER")
+    if "steering_queue" not in job_cols:
+        connection.execute("ALTER TABLE jobs ADD COLUMN steering_queue TEXT")
+    connection.execute("UPDATE jobs SET canvas_id = id WHERE canvas_id IS NULL")
     connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS jobs_share_id ON jobs (share_id) WHERE share_id IS NOT NULL")
+    connection.execute("CREATE INDEX IF NOT EXISTS jobs_canvas ON jobs (workspace_id, canvas_id, created_at)")
 
     disp_cols = _table_columns(connection, "dispatches")
     if "provider_cost_microusd" not in disp_cols:
@@ -613,9 +628,16 @@ class Store:
 
     @classmethod
     def _view(cls, connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
+        keys = row.keys()
+        raw_steer = row["steering_queue"] if "steering_queue" in keys else None
+        steering = json.loads(raw_steer) if raw_steer else []
         return {
             "id": row["id"],
             "share_id": row["share_id"],
+            "canvas_id": (row["canvas_id"] if "canvas_id" in keys and row["canvas_id"] else row["id"]),
+            "parent_job_id": row["parent_job_id"] if "parent_job_id" in keys else None,
+            "parent_trial_id": row["parent_trial_id"] if "parent_trial_id" in keys else None,
+            "steering_queue": steering if isinstance(steering, list) else [],
             "workspace_id": row["workspace_id"],
             "state": row["state"],
             "request": json.loads(row["request"]),
@@ -654,7 +676,16 @@ class Store:
         with self._transaction(write=False) as connection:
             return self._find_submission(connection, workspace_id, idempotency_key, request)
 
-    def submit(self, workspace_id: str, request: dict, idempotency_key: str | None = None) -> dict:
+    def submit(
+        self,
+        workspace_id: str,
+        request: dict,
+        idempotency_key: str | None = None,
+        *,
+        canvas_id: str | None = None,
+        parent_job_id: str | None = None,
+        parent_trial_id: int | None = None,
+    ) -> dict:
         if not isinstance(request, dict) or not isinstance(request.get("budget"), dict):
             raise StoreError("The job must declare a budget.")
         budget = request["budget"]
@@ -663,6 +694,8 @@ class Store:
         max_seconds = _integer(budget.get("max_seconds"), "Time limit", 1, MAX_SECONDS)
         if idempotency_key is not None:
             _label(idempotency_key, "Idempotency key", 128)
+        if parent_trial_id is not None:
+            _integer(parent_trial_id, "Parent trial ID", 0, 10_000)
         payload = _json(request)
 
         with self._transaction() as connection:
@@ -673,6 +706,12 @@ class Store:
             workspace = connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
             if workspace is None:
                 raise StoreError("Workspace does not exist.")
+            resolved_canvas = canvas_id
+            if parent_job_id is not None:
+                parent_row = self._find(connection, workspace_id, parent_job_id)
+                if parent_row is None:
+                    raise InvalidInput("Parent job was not found in this workspace.")
+                resolved_canvas = resolved_canvas or parent_row["canvas_id"] or parent_row["id"]
             active = connection.execute(
                 """SELECT COUNT(*) FROM jobs
                    WHERE workspace_id = ? AND state IN ('queued', 'running', 'cancel_requested')""",
@@ -682,13 +721,18 @@ class Store:
                 raise Conflict(f"A workspace can have up to {MAX_ACTIVE_JOBS} active jobs.")
             job_id = _id("job")
             share_id = _id("shr")
+            final_canvas = resolved_canvas or job_id
             now = self._now()
             connection.execute(
                 """INSERT INTO jobs
-                    (id, workspace_id, share_id, idempotency_key, request, state, created_at, updated_at,
+                    (id, workspace_id, share_id, canvas_id, parent_job_id, parent_trial_id, steering_queue,
+                     idempotency_key, request, state, created_at, updated_at,
                      max_calls, max_cost_microusd, max_seconds)
-                   VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
-                (job_id, workspace_id, share_id, idempotency_key, payload, now, now, max_calls, max_cost, max_seconds),
+                   VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, 'queued', ?, ?, ?, ?, ?)""",
+                (
+                    job_id, workspace_id, share_id, final_canvas, parent_job_id, parent_trial_id,
+                    idempotency_key, payload, now, now, max_calls, max_cost, max_seconds,
+                ),
             )
             return self._view(connection, self._find(connection, workspace_id, job_id))
 
@@ -697,22 +741,107 @@ class Store:
             row = self._find(connection, workspace_id, job_id)
             return self._view(connection, row) if row is not None else None
 
-    def get_shared(self, share_id: str) -> dict | None:
-        """Sanitized read-only proof view for a shared run link."""
+    def list_canvas_jobs(self, workspace_id: str, canvas_id: str) -> list[dict]:
+        _label(canvas_id, "Canvas ID", 128)
         with self._transaction(write=False) as connection:
-            row = connection.execute("SELECT * FROM jobs WHERE share_id = ?", (share_id,)).fetchone()
+            rows = connection.execute(
+                """SELECT * FROM jobs
+                   WHERE workspace_id = ? AND (canvas_id = ? OR id = ?)
+                   ORDER BY created_at ASC, rowid ASC LIMIT 100""",
+                (workspace_id, canvas_id, canvas_id),
+            ).fetchall()
+            return [self._view(connection, row) for row in rows]
+
+    def enqueue_steering(
+        self,
+        workspace_id: str,
+        job_id: str,
+        *,
+        text: str = "",
+        added_examples: list[dict] | None = None,
+    ) -> dict:
+        clean_text = str(text or "").strip()
+        if len(clean_text) > 1000:
+            raise InvalidInput("Steering instruction must be 1,000 characters or fewer.")
+        clean_examples: list[dict] = []
+        if added_examples is not None:
+            if not isinstance(added_examples, list) or len(added_examples) > 12:
+                raise InvalidInput("added_examples must be a list of at most 12 input/expected pairs.")
+            for item in added_examples:
+                if not isinstance(item, dict):
+                    raise InvalidInput("Each added example must be an object with input and expected.")
+                inp = str(item.get("input") or "").strip()[:1000]
+                exp = str(item.get("expected", item.get("target", "")) or "").strip()[:1000]
+                if not inp:
+                    raise InvalidInput("Each added example requires a non-empty input.")
+                clean_examples.append({"input": inp, "expected": exp})
+        if not clean_text and not clean_examples:
+            raise InvalidInput("Provide a steering instruction or at least one example to add.")
+
+        with self._transaction() as connection:
+            row = self._find(connection, workspace_id, job_id)
             if row is None:
-                return None
-            view = self._view(connection, row)
+                raise InvalidInput("Job not found in this workspace.")
+            if row["state"] not in ("queued", "running"):
+                raise Conflict("This run has already finished. Branch from any node on the canvas instead.")
+            queue = json.loads(row["steering_queue"]) if row["steering_queue"] else []
+            if not isinstance(queue, list):
+                queue = []
+            if len(queue) >= 20:
+                raise Conflict("This run already has 20 steering instructions queued.")
+            now = self._now()
+            note = {
+                "id": _id("str"),
+                "text": clean_text,
+                "added_examples": clean_examples,
+                "created_at": now,
+                "consumed_trial_id": None,
+            }
+            queue.append(note)
+            connection.execute(
+                "UPDATE jobs SET steering_queue = ?, updated_at = ? WHERE id = ?",
+                (_json(queue), now, job_id),
+            )
+            return self._view(connection, self._find(connection, workspace_id, job_id))
+
+    def consume_steering(self, job_id: str, lease_token: str, trial_id: int) -> list[dict]:
+        _integer(trial_id, "Trial ID", 0, 10_000)
+        with self._transaction() as connection:
+            now = self._now()
+            row = self._owned(connection, job_id, lease_token, now)
+            self._can_continue(row, now)
+            raw = connection.execute("SELECT steering_queue FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            queue = json.loads(raw["steering_queue"]) if (raw and raw["steering_queue"]) else []
+            if not isinstance(queue, list):
+                return []
+            pending: list[dict] = []
+            for item in queue:
+                if isinstance(item, dict) and item.get("consumed_trial_id") is None:
+                    item["consumed_trial_id"] = trial_id
+                    pending.append(dict(item))
+            if pending:
+                connection.execute(
+                    "UPDATE jobs SET steering_queue = ?, updated_at = ? WHERE id = ?",
+                    (_json(queue), now, job_id),
+                )
+            return pending
+
+    @staticmethod
+    def _sanitize_shared_job(view: dict) -> dict:
         req = view["request"]
         return {
+            "id": view["id"],
             "share_id": view["share_id"],
+            "canvas_id": view["canvas_id"],
+            "parent_job_id": view["parent_job_id"],
+            "parent_trial_id": view["parent_trial_id"],
             "kind": req.get("kind") or "prompt",
             "loop": req.get("loop") or req.get("method"),
             "template": req.get("template"),
             "gpu": req.get("gpu"),
             "base_model": req.get("base_model"),
             "goal": req.get("goal"),
+            "steering_note": req.get("steering_note"),
             "target_score": req.get("target_score"),
             "state": view["state"],
             "error": view["error"],
@@ -725,6 +854,25 @@ class Store:
             "routing": req.get("_routing"),
             "result": view["result"],
         }
+
+    def get_shared(self, share_id: str) -> dict | None:
+        """Sanitized read-only proof view for a shared run link (including canvas lineage)."""
+        with self._transaction(write=False) as connection:
+            row = connection.execute("SELECT * FROM jobs WHERE share_id = ?", (share_id,)).fetchone()
+            if row is None:
+                return None
+            view = self._view(connection, row)
+            canvas_id = view["canvas_id"]
+            sibling_rows = connection.execute(
+                """SELECT * FROM jobs
+                   WHERE workspace_id = ? AND (canvas_id = ? OR id = ?)
+                   ORDER BY created_at ASC, rowid ASC LIMIT 100""",
+                (view["workspace_id"], canvas_id, canvas_id),
+            ).fetchall()
+            siblings = [self._sanitize_shared_job(self._view(connection, srow)) for srow in sibling_rows]
+        shared = self._sanitize_shared_job(view)
+        shared["canvas_jobs"] = siblings
+        return shared
 
     def list(self, workspace_id: str, limit: int = 50) -> list[dict]:
         _integer(limit, "Job list limit", 1, 100)
@@ -827,8 +975,8 @@ class Store:
         if not isinstance(progress, dict):
             raise StoreError("Progress must be a JSON object.")
         payload = _json(progress)
-        if len(payload) > 16_384:
-            raise StoreError("Progress updates must be 16 KiB or smaller.")
+        if len(payload) > 65_536:
+            raise StoreError("Progress updates must be 64 KiB or smaller.")
         with self._transaction() as connection:
             now = self._now()
             row = self._owned(connection, job_id, lease_token, now)
@@ -872,6 +1020,107 @@ class Store:
                    WHERE id = ? AND state = 'reserved'""",
                 (state, cost_microusd, provider_cost_microusd, self._now(), charge_id),
             )
+
+    def reserve_agent_trial(
+        self,
+        workspace_id: str,
+        job_id: str | None,
+        request: dict,
+        max_cost_microusd: int,
+        stage: str,
+    ) -> tuple[dict, str]:
+        """Atomically create/validate an agent-driven GPU experiment job and reserve dispatch credits."""
+        _integer(max_cost_microusd, "Trial reservation", 0, MAX_COST_MICROUSD)
+        _label(stage, "Dispatch stage", 96)
+        if not isinstance(request, dict):
+            raise StoreError("The experiment request must be a JSON object.")
+        dispatch_id = _id("call")
+        with self._transaction() as connection:
+            now = self._now()
+            if connection.execute("SELECT 1 FROM workspaces WHERE id = ?", (workspace_id,)).fetchone() is None:
+                raise StoreError("Workspace does not exist.")
+            if max_cost_microusd:
+                ws_usage = self._workspace_usage(connection, workspace_id)
+                if _committed(ws_usage) + max_cost_microusd > ws_usage["spend_limit_microusd"]:
+                    raise BudgetExceeded("Insufficient workspace credits. Top up your balance to continue.")
+                if self.site_spend_limit_microusd is not None:
+                    site = self._site_usage(connection)
+                    if _committed(site) + max_cost_microusd > self.site_spend_limit_microusd:
+                        raise BudgetExceeded("The gateway has reached its total model spend limit for now.")
+
+            if job_id is None:
+                new_id = _id("job")
+                share_id = _id("shr")
+                payload = _json(request)
+                connection.execute(
+                    """INSERT INTO jobs
+                        (id, workspace_id, share_id, canvas_id, parent_job_id, parent_trial_id, steering_queue,
+                         idempotency_key, request, state, created_at, updated_at, started_at,
+                         max_calls, max_cost_microusd, max_seconds)
+                       VALUES (?, ?, ?, ?, NULL, NULL, '[]', NULL, ?, 'succeeded', ?, ?, ?, ?, ?, ?)""",
+                    (new_id, workspace_id, share_id, new_id, payload, now, now, now, 500, MAX_COST_MICROUSD, MAX_SECONDS),
+                )
+                target_job_id = new_id
+            else:
+                row = self._find(connection, workspace_id, job_id)
+                if row is None:
+                    raise InvalidInput("Experiment job_id was not found in this workspace.")
+                existing_req = json.loads(row["request"])
+                if not existing_req.get("agent_driven"):
+                    raise Conflict("Cannot append direct GPU trials to a worker-managed job. Omit job_id to start a new agent experiment.")
+                if existing_req.get("loop") != request.get("loop"):
+                    raise InvalidInput(
+                        f"Loop mismatch: job {job_id} is '{existing_req.get('loop')}', not '{request.get('loop')}'."
+                    )
+                target_job_id = job_id
+
+            connection.execute(
+                """INSERT INTO dispatches (id, job_id, stage, state, max_cost_microusd, created_at)
+                   VALUES (?, ?, ?, 'reserved', ?, ?)""",
+                (dispatch_id, target_job_id, stage, max_cost_microusd, now),
+            )
+            job_view = self._view(connection, self._find(connection, workspace_id, target_job_id))
+        return job_view, dispatch_id
+
+    def settle_agent_trial(
+        self,
+        workspace_id: str,
+        job_id: str,
+        dispatch_id: str,
+        cost_microusd: int | None,
+        *,
+        provider_cost_microusd: int = 0,
+        result: dict | None = None,
+        progress: dict | None = None,
+    ) -> dict:
+        """Atomically settle an agent-driven GPU trial dispatch and persist updated experiment lineage."""
+        if cost_microusd is not None:
+            _integer(cost_microusd, "Actual dispatch cost", 0, MAX_COST_MICROUSD)
+        _integer(provider_cost_microusd, "Provider dispatch cost", 0, MAX_COST_MICROUSD)
+        state = "uncertain" if cost_microusd is None else "settled"
+        res_json = _json(result) if result is not None else None
+        prog_json = _json(progress) if progress is not None else None
+        with self._transaction() as connection:
+            now = self._now()
+            connection.execute(
+                """UPDATE dispatches
+                   SET state = ?, cost_microusd = ?, provider_cost_microusd = ?, settled_at = ?
+                   WHERE id = ? AND job_id = ? AND state = 'reserved'""",
+                (state, cost_microusd, provider_cost_microusd, now, dispatch_id, job_id),
+            )
+            if res_json is not None or prog_json is not None:
+                connection.execute(
+                    """UPDATE jobs
+                       SET result = COALESCE(?, result),
+                           progress = COALESCE(?, progress),
+                           updated_at = ?
+                       WHERE id = ? AND workspace_id = ?""",
+                    (res_json, prog_json, now, job_id, workspace_id),
+                )
+            row = self._find(connection, workspace_id, job_id)
+            if row is None:
+                raise StoreError("Agent experiment job disappeared.")
+            return self._view(connection, row)
 
     def reserve(self, job_id: str, lease_token: str, max_cost_microusd: int, stage: str) -> str:
         _integer(max_cost_microusd, "Dispatch reservation", 0, MAX_COST_MICROUSD)

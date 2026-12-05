@@ -357,6 +357,143 @@ def candidate_op(x: torch.Tensor) -> torch.Tensor:
 '''
 
 
+import time
+
+UX_WORKLOAD_SHAPES: dict[str, list[list[int]]] = {
+    "small": [[128, 512], [256, 1024], [512, 1024]],
+    "standard": [[256, 1024], [1024, 2048], [2048, 4096]],
+    "heavy": [[1024, 2048], [2048, 4096], [4096, 4096]],
+}
+
+
+def _extract_change_tags(
+    loop: str,
+    hypothesis: str = "",
+    diff_text: str = "",
+    config: dict | None = None,
+    added_count: int = 0,
+    steered: bool = False,
+) -> list[str]:
+    text = f"{hypothesis}\n{diff_text}".lower()
+    tags: list[str] = []
+    if steered:
+        tags.append("Steered")
+    if loop == "autoresearch":
+        if "adamw" in text or "adam" in text or "lion" in text or "muon" in text:
+            tags.append("Smarter Optimizer")
+        if "cosine" in text or "scheduler" in text or "warmup" in text:
+            tags.append("LR Schedule")
+        if "conv1d" in text or "gru" in text or "lstm" in text or "attention" in text or "residual" in text:
+            tags.append("New Architecture")
+        elif "widen" in text or "deeper" in text or "layers" in text or "d_model" in text:
+            tags.append("Bigger Brain")
+        if "layernorm" in text or "rmsnorm" in text or "gelu" in text or "silu" in text:
+            tags.append("Better Activations")
+        if "dropout" in text or "weight_decay" in text or "clip_grad" in text:
+            tags.append("Stability")
+        if "tie" in text or "batch_size" in text:
+            tags.append("Training Tuning")
+    elif loop == "kernel-evolve":
+        if "triton.jit" in text or "fuse" in text or "single-pass" in text:
+            tags.append("Fused GPU Pass")
+        if "num_warps" in text or "block_size" in text or "warp" in text or "occupancy" in text:
+            tags.append("GPU Parallelism")
+        if "fast" in text or "exp" in text or "rsqrt" in text or "vector" in text:
+            tags.append("Fast Math")
+        if "compile" in text or "torch.compile" in text:
+            tags.append("JIT Compile")
+    elif loop == "selfplay-sft":
+        if added_count > 0:
+            tags.append(f"+{added_count} Examples")
+        elif "seed" in text or "initial" in text:
+            tags.append("Seed Training")
+        if "disambiguat" in text or "hard" in text or "edge" in text or "failure" in text:
+            tags.append("Hard Edge Cases")
+        if config and int(config.get("lora_r", 16)) >= 32:
+            tags.append("High Capacity LoRA")
+    elif loop == "rlvr-grpo":
+        if config:
+            if int(config.get("lora_r", 16)) >= 32:
+                tags.append("Higher Capacity (r=32)")
+            if int(config.get("steps", 6)) >= 8:
+                tags.append("More RL Steps")
+            if float(config.get("temperature", 0.7)) >= 0.85:
+                tags.append("More Exploration")
+        if not tags:
+            tags.append("RL Policy Update")
+    if not tags:
+        tags.append("AI Upgrade")
+    return tags[:3]
+
+
+def _plain_summary(loop: str, hypothesis: str = "", *, status: str = "", error: str | None = None) -> str:
+    if status == "failed" or error:
+        raw = str(error or "Trial failed on GPU")
+        low = raw.lower()
+        if "out of memory" in low or "oom" in low:
+            return "Ran out of GPU memory — skipped safely."
+        if "allclose" in low or "mismatch" in low or "accuracy" in low:
+            return "Output didn't match exact math — discarded for safety."
+        if "syntax" in low or "nameerror" in low or "invalid" in low:
+            return "Generated invalid code — automatically skipped."
+        return raw.split("|")[0].strip()[:120]
+    clean = " ".join(str(hypothesis or "").split()).strip()
+    if clean:
+        return clean[:140]
+    defaults = {
+        "autoresearch": "Mutated PyTorch model architecture and training loop",
+        "kernel-evolve": "Generated a faster GPU kernel implementation",
+        "rlvr-grpo": "Updated model weights using verifiable RL rewards",
+        "selfplay-sft": "Fine-tuned model weights on targeted examples",
+    }
+    return defaults.get(loop, "Evaluated candidate upgrade")
+
+
+def _format_steering_guidance(base_note: str, ux_preset: dict | None, live_notes: list[dict]) -> str:
+    lines: list[str] = []
+    preset = ux_preset if isinstance(ux_preset, dict) else {}
+    cap = preset.get("capacity")
+    if cap == "small":
+        lines.append("- Prefer a compact, lightweight model with fewer parameters and fast inference.")
+    elif cap == "large":
+        lines.append("- Feel free to scale up model width, depth, or LoRA rank for maximum accuracy.")
+    expl = preset.get("exploration")
+    if expl == "safe":
+        lines.append("- Make conservative, incremental, low-risk improvements.")
+    elif expl == "bold":
+        lines.append("- Explore bold architectural or algorithmic leaps rather than minor tweaks.")
+    strat = str(preset.get("strategy") or "").strip()
+    if strat:
+        lines.append(f"- User selected strategy: {strat}")
+    if base_note:
+        lines.append(f"- User direction for this run/branch: {base_note}")
+    for note in live_notes:
+        txt = str(note.get("text") or "").strip()
+        if txt:
+            lines.append(f"- Live user steering instruction (HIGH PRIORITY): {txt}")
+        exs = note.get("added_examples") or []
+        if exs:
+            lines.append(f"- User just added {len(exs)} new training examples targeting mistakes; prioritize fixing them.")
+    if not lines:
+        return ""
+    return "USER STEERING & PREFERENCES (follow closely):\n" + "\n".join(lines)
+
+
+def _trace_entry(t: dict) -> dict:
+    return {
+        "id": t["id"],
+        "parent_trial_id": t.get("parent_trial_id"),
+        "status": t["status"],
+        "metric": t.get("metric"),
+        "hypothesis": t.get("hypothesis", ""),
+        "plain_summary": t.get("plain_summary") or t.get("hypothesis", ""),
+        "change_tags": t.get("change_tags") or [],
+        "gpu_seconds": t.get("gpu_seconds"),
+        "steered": bool(t.get("steered_notes")),
+        "error": (t.get("error") or "")[:240] if t.get("error") else None,
+    }
+
+
 def _code_diff(before: str, after: str, name: str = "code.py") -> str:
     return "\n".join(difflib.unified_diff(
         before.splitlines(), after.splitlines(), fromfile=f"baseline/{name}", tofile=f"winner/{name}", lineterm="",
@@ -396,6 +533,19 @@ def validate_dl_request(payload: object) -> dict:
             raise MethodError("target_score must be a finite number.")
         target_score = float(target_score)
     goal = str(payload.get("goal") or tmpl_starter.get("goal") or "").strip()[:2000]
+    steering_note = str(payload.get("steering_note") or "").strip()[:1000]
+    raw_preset = payload.get("ux_preset") if isinstance(payload.get("ux_preset"), dict) else {}
+    ux_preset: dict[str, str] = {}
+    if raw_preset.get("intensity") in ("quick", "balanced", "deep"):
+        ux_preset["intensity"] = str(raw_preset["intensity"])
+    if raw_preset.get("capacity") in ("small", "medium", "large"):
+        ux_preset["capacity"] = str(raw_preset["capacity"])
+    if raw_preset.get("exploration") in ("safe", "balanced", "bold"):
+        ux_preset["exploration"] = str(raw_preset["exploration"])
+    if raw_preset.get("workload") in UX_WORKLOAD_SHAPES:
+        ux_preset["workload"] = str(raw_preset["workload"])
+    if isinstance(raw_preset.get("strategy"), str) and raw_preset["strategy"].strip():
+        ux_preset["strategy"] = raw_preset["strategy"].strip()[:200]
     proposer_model = payload.get("proposer_model") or payload.get("model")
 
     normalized: dict = {
@@ -415,17 +565,29 @@ def validate_dl_request(payload: object) -> dict:
         },
         "artifact": {"type": loop},
     }
+    if steering_note:
+        normalized["steering_note"] = steering_note
+    if ux_preset:
+        normalized["ux_preset"] = ux_preset
+    if isinstance(payload.get("_inherited_baseline"), dict):
+        normalized["_inherited_baseline"] = dict(payload["_inherited_baseline"])
     if tmpl:
         normalized["template"] = tmpl["id"]
     if proposer_model:
         normalized["proposer_model"] = str(proposer_model)
 
+    intensity = ux_preset.get("intensity")
     if loop == "autoresearch":
         code = str(payload.get("code") or tmpl_starter.get("code") or STARTER_AUTORESEARCH_CODE)
         if not code.strip() or len(code.encode()) > 40_000:
             raise MethodError("code must be 1 to 40,000 bytes.")
         normalized["code"] = code
-        normalized["time_budget_sec"] = max(8, min(120, int(payload.get("time_budget_sec", tmpl_starter.get("time_budget_sec", 20)))))
+        default_sec = tmpl_starter.get("time_budget_sec", 20)
+        if "time_budget_sec" not in payload and intensity == "quick":
+            default_sec = max(10, min(default_sec, 10))
+        elif "time_budget_sec" not in payload and intensity == "deep":
+            default_sec = max(default_sec, 30)
+        normalized["time_budget_sec"] = max(8, min(120, int(payload.get("time_budget_sec", default_sec))))
     elif loop == "kernel-evolve":
         ref = str(payload.get("reference_code") or tmpl_starter.get("reference_code") or STARTER_KERNEL_REFERENCE)
         cand = str(payload.get("candidate_code") or tmpl_starter.get("candidate_code") or ref.replace("reference_op", "candidate_op"))
@@ -435,7 +597,8 @@ def validate_dl_request(payload: object) -> dict:
             raise MethodError("candidate_code must define candidate_op(x).")
         normalized["reference_code"] = ref
         normalized["candidate_code"] = cand
-        normalized["shapes"] = payload.get("shapes") or tmpl_starter.get("shapes") or [[256, 1024], [1024, 2048], [2048, 4096]]
+        preset_shapes = UX_WORKLOAD_SHAPES.get(ux_preset.get("workload", ""))
+        normalized["shapes"] = payload.get("shapes") or preset_shapes or tmpl_starter.get("shapes") or [[256, 1024], [1024, 2048], [2048, 4096]]
         normalized["dtype"] = str(payload.get("dtype") or tmpl_starter.get("dtype") or "float16")
         if normalized["dtype"] not in ("float16", "bfloat16", "float32"):
             raise MethodError("dtype must be float16, bfloat16, or float32.")
@@ -458,12 +621,32 @@ def validate_dl_request(payload: object) -> dict:
         normalized["scoring"] = dict(payload.get("scoring") if payload.get("scoring") is not None else starter["scoring"])
         normalized["task"] = {"train": train, "holdout": holdout}
         if loop == "rlvr-grpo":
-            normalized["steps"] = max(1, min(16, int(payload.get("steps", starter.get("steps", 6)))))
+            def_steps = starter.get("steps", 6)
+            def_lr = starter.get("lr", 5e-4)
+            if "steps" not in payload and intensity == "quick":
+                def_steps = 4
+            elif "steps" not in payload and intensity == "deep":
+                def_steps = 8
+            normalized["steps"] = max(1, min(16, int(payload.get("steps", def_steps))))
             normalized["group_size"] = max(2, min(6, int(payload.get("group_size", starter.get("group_size", 4)))))
-            normalized["lr"] = float(payload.get("lr", starter.get("lr", 5e-4)))
+            normalized["lr"] = float(payload.get("lr", def_lr))
+            if "lora_r" in payload:
+                normalized["lora_r"] = max(8, min(64, int(payload["lora_r"])))
+            elif intensity == "deep":
+                normalized["lora_r"] = 32
         else:
-            normalized["epochs"] = max(1, min(12, int(payload.get("epochs", starter.get("epochs", 6)))))
-            normalized["lr"] = float(payload.get("lr", starter.get("lr", 4e-4)))
+            def_epochs = starter.get("epochs", 6)
+            def_lr = starter.get("lr", 4e-4)
+            if "epochs" not in payload and intensity == "quick":
+                def_epochs = 4
+            elif "epochs" not in payload and intensity == "deep":
+                def_epochs = 9
+            normalized["epochs"] = max(1, min(12, int(payload.get("epochs", def_epochs))))
+            normalized["lr"] = float(payload.get("lr", def_lr))
+            if "lora_r" in payload:
+                normalized["lora_r"] = max(8, min(64, int(payload["lora_r"])))
+            elif intensity == "deep":
+                normalized["lora_r"] = 32
 
     return normalized
 
@@ -475,6 +658,7 @@ def validate_dl_request(payload: object) -> dict:
 ProposeFn = Callable[[list[dict[str, str]]], str]
 GpuEvalFn = Callable[[str, dict], dict]
 ProgressFn = Callable[[dict], None]
+ConsumeSteeringFn = Callable[[int], list[dict]]
 
 
 def execute_dl_loop(
@@ -486,71 +670,126 @@ def execute_dl_loop(
     progress: ProgressFn,
     is_demo_proposer: bool = False,
     meta_guidance: dict | None = None,
+    consume_steering: ConsumeSteeringFn | None = None,
 ) -> dict:
     loop = request["loop"]
     guidance_text = str((meta_guidance or {}).get("guidance_prompt") or "").strip()
+    steer_fn = consume_steering or (lambda _trial_id: [])
     if loop == "autoresearch":
-        return _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
+        return _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text, steer_fn)
     if loop == "kernel-evolve":
-        return _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
+        return _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text, steer_fn)
     if loop == "rlvr-grpo":
-        return _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
+        return _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text, steer_fn)
     if loop == "selfplay-sft":
-        return _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text)
+        return _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text, steer_fn)
     raise MethodError(f"Unsupported deep-learning loop: {loop}")
 
 
-def _with_guidance(sys_prompt: str, guidance_text: str) -> str:
-    return f"{sys_prompt}\n\n{guidance_text}" if guidance_text else sys_prompt
+def _with_guidance(sys_prompt: str, guidance_text: str, steering_text: str = "") -> str:
+    parts = [sys_prompt]
+    if guidance_text:
+        parts.append(guidance_text)
+    if steering_text:
+        parts.append(steering_text)
+    return "\n\n".join(parts)
 
 
-def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
+def _run_autoresearch(
+    request, propose, gpu_eval, check, progress, is_demo_proposer,
+    guidance_text: str = "", consume_steering: ConsumeSteeringFn = lambda _tid: [],
+) -> dict:
     baseline_code = request["code"]
     max_trials = request["max_trials"]
     target = request.get("target_score")
     gpu_seconds_total = 0.0
     gpu_name = request["gpu"]
     trials: list[dict] = []
+    baseline_loss_ref: float | None = None
 
-    def report(stage: str, best_val: float | None) -> None:
+    def report(stage: str, best_val: float | None, active_trial: dict | None = None) -> None:
         check()
-        progress({
+        ev = {
             "stage": stage, "trials": len(trials), "planned_trials": max_trials + 1,
+            "baseline_metric": baseline_loss_ref,
             "best_metric": best_val, "direction": "lower",
             "gpu_seconds": round(gpu_seconds_total, 2),
-            "trace": [{"id": t["id"], "status": t["status"], "metric": t.get("metric"), "hypothesis": t.get("hypothesis", "")} for t in trials],
+            "trace": [_trace_entry(t) for t in trials],
+        }
+        if active_trial is not None:
+            ev["active_trial"] = active_trial
+        progress(ev)
+
+    inherited = request.get("_inherited_baseline") if isinstance(request.get("_inherited_baseline"), dict) else None
+    if inherited and isinstance(inherited.get("metric"), (int, float)):
+        baseline_loss = float(inherited["metric"])
+        baseline_loss_ref = baseline_loss
+        gpu_name = str(inherited.get("gpu_name") or gpu_name)
+        trials.append({
+            "id": 0, "parent_trial_id": None, "status": "kept", "metric": baseline_loss, "val_loss": baseline_loss,
+            "steps": inherited.get("steps"), "params": inherited.get("params"),
+            "hypothesis": "Branched from verified parent node",
+            "plain_summary": "Starting from your chosen canvas node",
+            "change_tags": ["Branched Base"],
+            "gpu_seconds": 0.0, "logs": "", "diff": "", "code_snapshot": baseline_code,
+        })
+    else:
+        report("baseline_gpu", None, active_trial={
+            "id": 0, "parent_trial_id": None, "phase": "evaluating_gpu",
+            "hypothesis": "Measuring starting PyTorch model on GPU",
+            "plain_summary": "Training baseline PyTorch model on cloud GPU",
+            "change_tags": ["Baseline"], "started_at": time.time(),
+        })
+        base_res = gpu_eval("autoresearch", {"code": baseline_code, "time_budget_sec": request["time_budget_sec"], "seed": request["seed"]})
+        gpu_seconds_total += float(base_res.get("gpu_seconds") or 0.0)
+        gpu_name = base_res.get("gpu_name") or gpu_name
+        if not base_res.get("ok"):
+            raise MethodError(f"Baseline train.py failed on GPU: {base_res.get('error')} | {base_res.get('logs', '')[-500:]}")
+        baseline_loss = float(base_res["val_loss"])
+        baseline_loss_ref = baseline_loss
+        trials.append({
+            "id": 0, "parent_trial_id": None, "status": "kept", "metric": baseline_loss, "val_loss": baseline_loss,
+            "steps": base_res.get("steps"), "params": base_res.get("params"),
+            "hypothesis": "Baseline train.py",
+            "plain_summary": "Starting baseline PyTorch script",
+            "change_tags": ["Baseline"],
+            "gpu_seconds": base_res.get("gpu_seconds"),
+            "logs": (base_res.get("logs") or "")[-1200:], "diff": "", "code_snapshot": baseline_code,
         })
 
-    report("baseline_gpu", None)
-    base_res = gpu_eval("autoresearch", {"code": baseline_code, "time_budget_sec": request["time_budget_sec"], "seed": request["seed"]})
-    gpu_seconds_total += float(base_res.get("gpu_seconds") or 0.0)
-    gpu_name = base_res.get("gpu_name") or gpu_name
-    if not base_res.get("ok"):
-        raise MethodError(f"Baseline train.py failed on GPU: {base_res.get('error')} | {base_res.get('logs', '')[-500:]}")
-
-    baseline_loss = float(base_res["val_loss"])
     best_loss = baseline_loss
     best_code = baseline_code
-    trials.append({
-        "id": 0, "status": "kept", "metric": baseline_loss, "val_loss": baseline_loss,
-        "steps": base_res.get("steps"), "params": base_res.get("params"),
-        "hypothesis": "Baseline train.py", "gpu_seconds": base_res.get("gpu_seconds"),
-        "logs": (base_res.get("logs") or "")[-1200:], "diff": "",
-    })
+    best_trial_id = 0
     report("propose", best_loss)
 
     tmpl = get_gallery_model(request.get("template"))
     ar_mutations = (tmpl.get("demo_mutations") if tmpl else None) or _DEMO_AUTORESEARCH_MUTATIONS
+    base_steer_note = str(request.get("steering_note") or "").strip()
+    ux_preset = request.get("ux_preset")
     target_reached = target is not None and best_loss <= target
     for trial_id in range(1, max_trials + 1):
         if target_reached:
             break
         check()
-        report(f"propose_trial_{trial_id}", best_loss)
+        live_notes = consume_steering(trial_id)
+        steer_text = _format_steering_guidance(base_steer_note if trial_id == 1 else "", ux_preset, live_notes)
+        steered_texts = [n["text"] for n in live_notes if n.get("text")]
+        if trial_id == 1 and base_steer_note:
+            steered_texts.insert(0, base_steer_note)
+        parent_id = best_trial_id
+        report(f"propose_trial_{trial_id}", best_loss, active_trial={
+            "id": trial_id, "parent_trial_id": parent_id, "phase": "proposing",
+            "hypothesis": steered_texts[-1] if steered_texts else "Designing next PyTorch upgrade...",
+            "plain_summary": f"Applying your note: {steered_texts[-1][:90]}" if steered_texts else "AI researcher proposing next upgrade...",
+            "change_tags": ["Steered"] if steered_texts else ["Proposing"],
+            "steered": bool(steered_texts), "started_at": time.time(),
+        })
         try:
             if is_demo_proposer:
                 idx = min(trial_id - 1, len(ar_mutations) - 1)
                 hypothesis, mutator = ar_mutations[idx]
+                if steered_texts:
+                    hypothesis = f"{hypothesis} (steered: {steered_texts[-1][:80]})"
                 cand_code = mutator(best_code)
             else:
                 history_brief = [
@@ -563,7 +802,7 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
                     "improvement (architecture, optimizer, LR schedule, normalization, batch size, activation, weight tying, etc.) "
                     "that will achieve a strictly LOWER held-out `val_loss` within the same RSI_TIME_BUDGET.\n"
                     "Keep the dataset, validation split, and final `RSI_RESULT: {\"val_loss\": ...}` output contract intact!\n"
-                    'Return valid JSON only: {"hypothesis": "short reason", "code": "complete train.py source"}'
+                    'Return valid JSON only: {"hypothesis": "short plain-English reason", "code": "complete train.py source"}'
                 )
                 user_msg = json.dumps({
                     "goal": request.get("goal") or "Minimize held-out val_loss",
@@ -572,34 +811,49 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
                     "best_code": best_code,
                 }, ensure_ascii=False)
                 hypothesis, cand_code = _extract_code_response(propose([
-                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
+                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text, steer_text)},
                     {"role": "user", "content": user_msg},
                 ]))
         except Exception as exc:
-            trials.append({"id": trial_id, "status": "invalid", "metric": None, "hypothesis": "Invalid proposal", "error": str(exc)})
+            trials.append({
+                "id": trial_id, "parent_trial_id": parent_id, "status": "invalid", "metric": None,
+                "hypothesis": "Invalid proposal", "plain_summary": _plain_summary("autoresearch", "", status="failed", error=str(exc)),
+                "change_tags": ["Skipped"], "steered_notes": steered_texts, "error": str(exc),
+            })
             continue
 
-        report(f"gpu_trial_{trial_id}", best_loss)
+        diff_from_best = _code_diff(best_code, cand_code, "train.py")
+        tags = _extract_change_tags("autoresearch", hypothesis, diff_from_best, steered=bool(steered_texts))
+        summary = _plain_summary("autoresearch", hypothesis)
+        report(f"gpu_trial_{trial_id}", best_loss, active_trial={
+            "id": trial_id, "parent_trial_id": parent_id, "phase": "evaluating_gpu",
+            "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+            "steered": bool(steered_texts), "started_at": time.time(),
+        })
         ev = gpu_eval("autoresearch", {"code": cand_code, "time_budget_sec": request["time_budget_sec"], "seed": request["seed"]})
         gpu_seconds_total += float(ev.get("gpu_seconds") or 0.0)
         if not ev.get("ok"):
             trials.append({
-                "id": trial_id, "status": "failed", "metric": None, "hypothesis": hypothesis,
+                "id": trial_id, "parent_trial_id": parent_id, "status": "failed", "metric": None,
+                "hypothesis": hypothesis, "plain_summary": _plain_summary("autoresearch", hypothesis, status="failed", error=ev.get("error")),
+                "change_tags": tags, "steered_notes": steered_texts,
                 "error": ev.get("error"), "gpu_seconds": ev.get("gpu_seconds"), "logs": (ev.get("logs") or "")[-1200:],
+                "code_snapshot": cand_code,
             })
             continue
         loss = float(ev["val_loss"])
         kept = loss < best_loss - 1e-5
-        diff_from_best = _code_diff(best_code, cand_code, "train.py")
         trials.append({
-            "id": trial_id, "status": "kept" if kept else "discarded",
+            "id": trial_id, "parent_trial_id": parent_id, "status": "kept" if kept else "discarded",
             "metric": loss, "val_loss": loss, "steps": ev.get("steps"), "params": ev.get("params"),
-            "hypothesis": hypothesis, "gpu_seconds": ev.get("gpu_seconds"),
-            "logs": (ev.get("logs") or "")[-1200:], "diff": diff_from_best[:4000],
+            "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+            "steered_notes": steered_texts, "gpu_seconds": ev.get("gpu_seconds"),
+            "logs": (ev.get("logs") or "")[-1200:], "diff": diff_from_best[:4000], "code_snapshot": cand_code,
         })
         if kept:
             best_loss = loss
             best_code = cand_code
+            best_trial_id = trial_id
             if target is not None and best_loss <= target:
                 target_reached = True
                 break
@@ -620,6 +874,7 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
         "target_score": target,
         "target_reached": target_reached,
         "accepted": accepted,
+        "best_trial_id": best_trial_id,
         "evidence": {
             "verdict": "improved" if accepted else "not_improved",
             "note": f"Held-out val_loss dropped from {baseline_loss:.4f} to {best_loss:.4f} ({gain_pct:.1f}% reduction) on {gpu_name}."
@@ -632,7 +887,10 @@ def _run_autoresearch(request, propose, gpu_eval, check, progress, is_demo_propo
     }
 
 
-def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
+def _run_kernel_evolve(
+    request, propose, gpu_eval, check, progress, is_demo_proposer,
+    guidance_text: str = "", consume_steering: ConsumeSteeringFn = lambda _tid: [],
+) -> dict:
     ref_code = request["reference_code"]
     base_cand = request["candidate_code"]
     max_trials = request["max_trials"]
@@ -640,59 +898,105 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
     gpu_seconds_total = 0.0
     gpu_name = request["gpu"]
     trials: list[dict] = []
+    base_speedup_ref: float | None = None
 
-    def report(stage: str, best_sp: float | None) -> None:
+    def report(stage: str, best_sp: float | None, active_trial: dict | None = None) -> None:
         check()
-        progress({
+        ev = {
             "stage": stage, "trials": len(trials), "planned_trials": max_trials + 1,
+            "baseline_metric": base_speedup_ref,
             "best_metric": best_sp, "direction": "higher",
             "gpu_seconds": round(gpu_seconds_total, 2),
-            "trace": [{"id": t["id"], "status": t["status"], "metric": t.get("metric"), "hypothesis": t.get("hypothesis", "")} for t in trials],
+            "trace": [_trace_entry(t) for t in trials],
+        }
+        if active_trial is not None:
+            ev["active_trial"] = active_trial
+        progress(ev)
+
+    inherited = request.get("_inherited_baseline") if isinstance(request.get("_inherited_baseline"), dict) else None
+    if inherited and isinstance(inherited.get("metric"), (int, float)):
+        base_speedup = float(inherited["metric"])
+        base_speedup_ref = base_speedup
+        best_ms = float(inherited.get("candidate_ms") or 1.0)
+        ref_ms = float(inherited.get("baseline_ms") or best_ms * max(base_speedup, 0.01))
+        best_diff = float(inherited.get("max_abs_diff") or 0.0)
+        gpu_name = str(inherited.get("gpu_name") or gpu_name)
+        trials.append({
+            "id": 0, "parent_trial_id": None, "status": "kept", "metric": base_speedup, "speedup": base_speedup,
+            "baseline_ms": ref_ms, "candidate_ms": best_ms, "max_abs_diff": best_diff,
+            "hypothesis": "Branched from verified parent kernel",
+            "plain_summary": "Starting from your chosen GPU kernel node",
+            "change_tags": ["Branched Base"], "gpu_seconds": 0.0, "diff": "", "code_snapshot": base_cand,
+        })
+    else:
+        report("baseline_gpu", None, active_trial={
+            "id": 0, "parent_trial_id": None, "phase": "evaluating_gpu",
+            "hypothesis": "Benchmarking original PyTorch op on CUDA",
+            "plain_summary": "Measuring original PyTorch GPU speed",
+            "change_tags": ["Baseline"], "started_at": time.time(),
+        })
+        base_res = gpu_eval("kernel-evolve", {
+            "reference_code": ref_code, "candidate_code": base_cand,
+            "shapes": request["shapes"], "dtype": request["dtype"],
+        })
+        gpu_seconds_total += float(base_res.get("gpu_seconds") or 0.0)
+        gpu_name = base_res.get("gpu_name") or gpu_name
+        if not base_res.get("ok"):
+            raise MethodError(f"Baseline kernel failed verification on GPU: {base_res.get('error')}")
+        base_speedup = float(base_res["speedup"])
+        base_speedup_ref = base_speedup
+        best_ms = float(base_res["candidate_ms"])
+        ref_ms = float(base_res["baseline_ms"])
+        best_diff = float(base_res["max_abs_diff"])
+        trials.append({
+            "id": 0, "parent_trial_id": None, "status": "kept", "metric": base_speedup, "speedup": base_speedup,
+            "baseline_ms": ref_ms, "candidate_ms": best_ms, "max_abs_diff": best_diff,
+            "hypothesis": "Baseline unfused op",
+            "plain_summary": "Original unfused PyTorch operation",
+            "change_tags": ["Baseline"], "gpu_seconds": base_res.get("gpu_seconds"), "diff": "", "code_snapshot": base_cand,
         })
 
-    report("baseline_gpu", None)
-    base_res = gpu_eval("kernel-evolve", {
-        "reference_code": ref_code, "candidate_code": base_cand,
-        "shapes": request["shapes"], "dtype": request["dtype"],
-    })
-    gpu_seconds_total += float(base_res.get("gpu_seconds") or 0.0)
-    gpu_name = base_res.get("gpu_name") or gpu_name
-    if not base_res.get("ok"):
-        raise MethodError(f"Baseline kernel failed verification on GPU: {base_res.get('error')}")
-
-    base_speedup = float(base_res["speedup"])
     best_speedup = base_speedup
-    best_ms = float(base_res["candidate_ms"])
-    ref_ms = float(base_res["baseline_ms"])
-    best_diff = float(base_res["max_abs_diff"])
     best_code = base_cand
-    trials.append({
-        "id": 0, "status": "kept", "metric": base_speedup, "speedup": base_speedup,
-        "baseline_ms": ref_ms, "candidate_ms": best_ms, "max_abs_diff": best_diff,
-        "hypothesis": "Baseline unfused op", "gpu_seconds": base_res.get("gpu_seconds"), "diff": "",
-    })
+    best_trial_id = 0
 
     tmpl = get_gallery_model(request.get("template"))
     demo_kernels = (tmpl.get("demo_kernels") if tmpl else None) or [
         ("Fuse RMSNorm + SiLU into a single-pass @triton.jit GPU kernel", _DEMO_TRITON_KERNEL_V1),
         ("Tune Triton kernel with fast exp sigmoid & higher warp occupancy (num_warps=8)", _DEMO_TRITON_KERNEL_V2),
     ]
+    base_steer_note = str(request.get("steering_note") or "").strip()
+    ux_preset = request.get("ux_preset")
     target_reached = target is not None and best_speedup >= target
 
     for trial_id in range(1, max_trials + 1):
         if target_reached:
             break
         check()
-        report(f"propose_trial_{trial_id}", best_speedup)
+        live_notes = consume_steering(trial_id)
+        steer_text = _format_steering_guidance(base_steer_note if trial_id == 1 else "", ux_preset, live_notes)
+        steered_texts = [n["text"] for n in live_notes if n.get("text")]
+        if trial_id == 1 and base_steer_note:
+            steered_texts.insert(0, base_steer_note)
+        parent_id = best_trial_id
+        report(f"propose_trial_{trial_id}", best_speedup, active_trial={
+            "id": trial_id, "parent_trial_id": parent_id, "phase": "proposing",
+            "hypothesis": steered_texts[-1] if steered_texts else "Writing faster fused Triton kernel...",
+            "plain_summary": f"Applying your note: {steered_texts[-1][:90]}" if steered_texts else "Synthesizing fused Triton GPU kernel...",
+            "change_tags": ["Steered"] if steered_texts else ["Proposing"],
+            "steered": bool(steered_texts), "started_at": time.time(),
+        })
         try:
             if is_demo_proposer:
                 hypothesis, cand_code = demo_kernels[min(trial_id - 1, len(demo_kernels) - 1)]
+                if steered_texts:
+                    hypothesis = f"{hypothesis} (steered: {steered_texts[-1][:80]})"
             else:
                 sys_prompt = (
                     "You are an expert GPU kernel engineer running AlphaEvolve-style kernel optimization on Modal GPU.\n"
                     "Write a faster `candidate_op(x)` (using `@triton.jit` fused GPU kernels or optimized PyTorch) that matches "
                     "`reference_op(x)` within rtol=1e-2, atol=1e-2 across all tested tensor shapes and maximizes speedup.\n"
-                    'Return valid JSON only: {"hypothesis": "short optimization summary", "code": "complete Python source defining candidate_op(x)"}'
+                    'Return valid JSON only: {"hypothesis": "short plain-English optimization summary", "code": "complete Python source defining candidate_op(x)"}'
                 )
                 user_msg = json.dumps({
                     "goal": request.get("goal") or "Maximize GPU kernel speedup with exact numerical equivalence",
@@ -705,14 +1009,25 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
                     "history": [{"id": t["id"], "status": t["status"], "speedup": t.get("speedup"), "error": t.get("error")} for t in trials[-5:]],
                 }, ensure_ascii=False)
                 hypothesis, cand_code = _extract_code_response(propose([
-                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
+                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text, steer_text)},
                     {"role": "user", "content": user_msg},
                 ]))
         except Exception as exc:
-            trials.append({"id": trial_id, "status": "invalid", "metric": None, "hypothesis": "Invalid proposal", "error": str(exc)})
+            trials.append({
+                "id": trial_id, "parent_trial_id": parent_id, "status": "invalid", "metric": None,
+                "hypothesis": "Invalid proposal", "plain_summary": _plain_summary("kernel-evolve", "", status="failed", error=str(exc)),
+                "change_tags": ["Skipped"], "steered_notes": steered_texts, "error": str(exc),
+            })
             continue
 
-        report(f"gpu_trial_{trial_id}", best_speedup)
+        diff_text = _code_diff(best_code, cand_code, "kernel.py")
+        tags = _extract_change_tags("kernel-evolve", hypothesis, diff_text, steered=bool(steered_texts))
+        summary = _plain_summary("kernel-evolve", hypothesis)
+        report(f"gpu_trial_{trial_id}", best_speedup, active_trial={
+            "id": trial_id, "parent_trial_id": parent_id, "phase": "evaluating_gpu",
+            "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+            "steered": bool(steered_texts), "started_at": time.time(),
+        })
         ev = gpu_eval("kernel-evolve", {
             "reference_code": ref_code, "candidate_code": cand_code,
             "shapes": request["shapes"], "dtype": request["dtype"],
@@ -720,24 +1035,29 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
         gpu_seconds_total += float(ev.get("gpu_seconds") or 0.0)
         if not ev.get("ok"):
             trials.append({
-                "id": trial_id, "status": "failed", "metric": None, "hypothesis": hypothesis,
+                "id": trial_id, "parent_trial_id": parent_id, "status": "failed", "metric": None,
+                "hypothesis": hypothesis, "plain_summary": _plain_summary("kernel-evolve", hypothesis, status="failed", error=ev.get("error")),
+                "change_tags": tags, "steered_notes": steered_texts,
                 "error": ev.get("error"), "gpu_seconds": ev.get("gpu_seconds"), "logs": (ev.get("logs") or "")[-1000:],
+                "code_snapshot": cand_code,
             })
             continue
         sp = float(ev["speedup"])
         kept = sp > best_speedup + 0.02
-        diff_text = _code_diff(best_code, cand_code, "kernel.py")
         trials.append({
-            "id": trial_id, "status": "kept" if kept else "discarded",
+            "id": trial_id, "parent_trial_id": parent_id, "status": "kept" if kept else "discarded",
             "metric": sp, "speedup": sp, "baseline_ms": ev["baseline_ms"],
             "candidate_ms": ev["candidate_ms"], "max_abs_diff": ev["max_abs_diff"],
-            "hypothesis": hypothesis, "gpu_seconds": ev.get("gpu_seconds"), "diff": diff_text[:4000],
+            "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+            "steered_notes": steered_texts, "gpu_seconds": ev.get("gpu_seconds"), "diff": diff_text[:4000],
+            "code_snapshot": cand_code,
         })
         if kept:
             best_speedup = sp
             best_ms = float(ev["candidate_ms"])
             best_diff = float(ev["max_abs_diff"])
             best_code = cand_code
+            best_trial_id = trial_id
             if target is not None and best_speedup >= target:
                 target_reached = True
                 break
@@ -759,6 +1079,7 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
         "target_score": target,
         "target_reached": target_reached,
         "accepted": accepted,
+        "best_trial_id": best_trial_id,
         "evidence": {
             "verdict": "improved" if accepted else "not_improved",
             "note": f"Verified {best_speedup:.2f}x faster ({ref_ms:.3f}ms → {best_ms:.3f}ms, max diff {best_diff:.2e}) on {gpu_name}."
@@ -771,7 +1092,10 @@ def _run_kernel_evolve(request, propose, gpu_eval, check, progress, is_demo_prop
     }
 
 
-def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
+def _run_rlvr_grpo(
+    request, propose, gpu_eval, check, progress, is_demo_proposer,
+    guidance_text: str = "", consume_steering: ConsumeSteeringFn = lambda _tid: [],
+) -> dict:
     max_trials = request["max_trials"]
     target = request.get("target_score")
     gpu_seconds_total = 0.0
@@ -779,49 +1103,96 @@ def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer
     trials: list[dict] = []
     best_result: dict | None = None
     best_score = -1.0
+    best_trial_id = 0
+    baseline_score_ref: float | None = None
+    train_cases = [dict(c) for c in request["task"]["train"]]
 
+    base_lora_r = int(request.get("lora_r", 16))
     configs = [
-        {"steps": request["steps"], "group_size": request["group_size"], "lr": request["lr"], "lora_r": 16, "temperature": 0.7, "kl_beta": 0.02, "hypothesis": "Initial GRPO LoRA run"},
-        {"steps": min(8, request["steps"] + 2), "group_size": request["group_size"], "lr": request["lr"] * 1.5, "lora_r": 32, "temperature": 0.85, "kl_beta": 0.01, "hypothesis": "Higher LoRA rank (r=32), stronger LR & more GRPO steps"},
+        {"steps": request["steps"], "group_size": request["group_size"], "lr": request["lr"], "lora_r": base_lora_r, "temperature": 0.7, "kl_beta": 0.02, "hypothesis": "Initial GRPO LoRA run"},
+        {"steps": min(10, request["steps"] + 2), "group_size": request["group_size"], "lr": request["lr"] * 1.5, "lora_r": max(32, base_lora_r), "temperature": 0.85, "kl_beta": 0.01, "hypothesis": "Higher LoRA rank (r=32), stronger LR & more GRPO steps"},
     ]
+    base_steer_note = str(request.get("steering_note") or "").strip()
+    ux_preset = request.get("ux_preset")
 
     for trial_id in range(1, max_trials + 1):
         check()
-        if trial_id <= len(configs) and (is_demo_proposer or trial_id == 1):
+        live_notes = consume_steering(trial_id)
+        added_from_user = 0
+        seen_inputs = {c["input"].casefold() for c in train_cases}
+        for note in live_notes:
+            for ex in note.get("added_examples") or []:
+                if ex["input"].casefold() not in seen_inputs and len(train_cases) < 32:
+                    train_cases.append({"input": ex["input"], "expected": ex.get("expected", "")})
+                    seen_inputs.add(ex["input"].casefold())
+                    added_from_user += 1
+        steer_text = _format_steering_guidance(base_steer_note if trial_id == 1 else "", ux_preset, live_notes)
+        steered_texts = [n["text"] for n in live_notes if n.get("text")]
+        if trial_id == 1 and base_steer_note:
+            steered_texts.insert(0, base_steer_note)
+        parent_id = best_trial_id
+
+        if trial_id <= len(configs) and (is_demo_proposer or (trial_id == 1 and not steered_texts)):
             cfg = dict(configs[trial_id - 1])
             hypothesis = cfg.pop("hypothesis")
+            if steered_texts:
+                hypothesis = f"{hypothesis} (steered: {steered_texts[-1][:80]})"
+            if added_from_user:
+                hypothesis = f"{hypothesis} (+{added_from_user} user examples)"
         else:
+            progress({
+                "stage": f"propose_grpo_trial_{trial_id}", "trials": len(trials), "planned_trials": max_trials,
+                "baseline_metric": baseline_score_ref,
+                "best_metric": None if best_score < 0 else best_score, "direction": "higher",
+                "gpu_seconds": round(gpu_seconds_total, 2),
+                "trace": [_trace_entry(t) for t in trials],
+                "active_trial": {
+                    "id": trial_id, "parent_trial_id": parent_id, "phase": "proposing",
+                    "hypothesis": steered_texts[-1] if steered_texts else "Tuning RL policy settings...",
+                    "plain_summary": f"Applying your note: {steered_texts[-1][:90]}" if steered_texts else "Selecting next RL training strategy...",
+                    "change_tags": ["Steered"] if steered_texts else ["Proposing"],
+                    "steered": bool(steered_texts), "started_at": time.time(),
+                },
+            })
             sys_prompt = (
                 "You tune RLVR/GRPO LoRA hyperparameters for a small Qwen model on GPU. "
                 "Given past trial holdout scores and train reward curves, propose improved settings: "
-                '{"hypothesis": "...", "lr": 3e-4, "steps": 6, "group_size": 4, "lora_r": 32, "temperature": 0.8, "kl_beta": 0.01}. '
+                '{"hypothesis": "short plain-English explanation", "lr": 3e-4, "steps": 6, "group_size": 4, "lora_r": 32, "temperature": 0.8, "kl_beta": 0.01}. '
                 "Return valid JSON only."
             )
             reply = propose([
-                {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
+                {"role": "system", "content": _with_guidance(sys_prompt, guidance_text, steer_text)},
                 {"role": "user", "content": json.dumps({"best_score": best_score, "trials": trials[-4:]})},
             ])
             parsed = _json_object(reply) or {}
             hypothesis = str(parsed.get("hypothesis") or f"Tuned GRPO config #{trial_id}")
             cfg = {
-                "steps": max(2, min(10, int(parsed.get("steps", request["steps"] + 2)))),
+                "steps": max(2, min(12, int(parsed.get("steps", request["steps"] + 2)))),
                 "group_size": max(2, min(6, int(parsed.get("group_size", request["group_size"])))),
                 "lr": max(1e-5, min(2e-3, float(parsed.get("lr", request["lr"])))),
-                "lora_r": max(8, min(64, int(parsed.get("lora_r", 16)))),
+                "lora_r": max(8, min(64, int(parsed.get("lora_r", base_lora_r)))),
                 "temperature": max(0.3, min(1.2, float(parsed.get("temperature", 0.8)))),
                 "kl_beta": max(0.0, min(0.1, float(parsed.get("kl_beta", 0.02)))),
             }
 
+        tags = _extract_change_tags("rlvr-grpo", hypothesis, config=cfg, added_count=added_from_user, steered=bool(steered_texts))
+        summary = _plain_summary("rlvr-grpo", hypothesis)
         progress({
             "stage": f"grpo_gpu_trial_{trial_id}", "trials": len(trials), "planned_trials": max_trials,
+            "baseline_metric": baseline_score_ref,
             "best_metric": None if best_score < 0 else best_score, "direction": "higher",
             "gpu_seconds": round(gpu_seconds_total, 2),
-            "trace": [{"id": t["id"], "status": t["status"], "metric": t.get("metric"), "hypothesis": t.get("hypothesis", "")} for t in trials],
+            "trace": [_trace_entry(t) for t in trials],
+            "active_trial": {
+                "id": trial_id, "parent_trial_id": parent_id, "phase": "evaluating_gpu",
+                "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+                "steered": bool(steered_texts), "started_at": time.time(),
+            },
         })
         ev = gpu_eval("rlvr-grpo", {
             "base_model": request["base_model"],
             "system_prompt": request["system_prompt"],
-            "train": request["task"]["train"],
+            "train": train_cases,
             "holdout": request["task"]["holdout"],
             "objective": request["objective"],
             "scoring": request["scoring"],
@@ -830,19 +1201,28 @@ def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer
         gpu_seconds_total += float(ev.get("gpu_seconds") or 0.0)
         gpu_name = ev.get("gpu_name") or gpu_name
         if not ev.get("ok"):
-            trials.append({"id": trial_id, "status": "failed", "metric": None, "hypothesis": hypothesis, "error": ev.get("error")})
+            trials.append({
+                "id": trial_id, "parent_trial_id": parent_id, "status": "failed", "metric": None,
+                "hypothesis": hypothesis, "plain_summary": _plain_summary("rlvr-grpo", hypothesis, status="failed", error=ev.get("error")),
+                "change_tags": tags, "steered_notes": steered_texts, "config": cfg, "error": ev.get("error"),
+            })
             continue
+        if baseline_score_ref is None:
+            baseline_score_ref = float(ev["baseline_score"])
         score = float(ev["candidate_score"])
         kept = score > best_score
         trials.append({
-            "id": trial_id, "status": "kept" if kept else "discarded",
+            "id": trial_id, "parent_trial_id": parent_id, "status": "kept" if kept else "discarded",
             "metric": score, "baseline_score": ev["baseline_score"], "candidate_score": score,
-            "hypothesis": hypothesis, "config": cfg, "step_history": ev.get("step_history"),
+            "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+            "steered_notes": steered_texts, "config": cfg, "step_history": ev.get("step_history"),
+            "train_cases_snapshot": [dict(c) for c in train_cases],
             "checkpoint_id": ev.get("checkpoint_id"), "gpu_seconds": ev.get("gpu_seconds"),
         })
         if kept:
             best_score = score
             best_result = ev
+            best_trial_id = trial_id
             if target is not None and best_score >= target:
                 break
 
@@ -866,6 +1246,7 @@ def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer
         "target_score": target,
         "target_reached": target is not None and best_score >= target,
         "accepted": accepted,
+        "best_trial_id": best_trial_id,
         "evidence": evidence,
         "checkpoint_id": best_result["checkpoint_id"],
         "artifact_bytes": best_result.get("artifact_bytes"),
@@ -876,7 +1257,10 @@ def _run_rlvr_grpo(request, propose, gpu_eval, check, progress, is_demo_proposer
     }
 
 
-def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_proposer, guidance_text: str = "") -> dict:
+def _run_selfplay_sft(
+    request, propose, gpu_eval, check, progress, is_demo_proposer,
+    guidance_text: str = "", consume_steering: ConsumeSteeringFn = lambda _tid: [],
+) -> dict:
     max_trials = request["max_trials"]
     target = request.get("target_score")
     gpu_seconds_total = 0.0
@@ -885,6 +1269,8 @@ def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_propo
     train_pairs = [{"input": c["input"], "target": c.get("expected", "")} for c in request["task"]["train"]]
     best_result: dict | None = None
     best_score = -1.0
+    best_trial_id = 0
+    baseline_score_ref: float | None = None
 
     tmpl = get_gallery_model(request.get("template"))
     tmpl_extra = (tmpl.get("starter") or {}).get("extra_pairs") if tmpl else None
@@ -896,48 +1282,98 @@ def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_propo
         {"input": "Please email a PDF receipt for last month's charge.", "target": "T2-FIN"},
         {"input": "Our card had two debits for a single renewal — urgent!", "target": "T1-FIN"},
     ]
+    base_steer_note = str(request.get("steering_note") or "").strip()
+    ux_preset = request.get("ux_preset")
+    lora_r = int(request.get("lora_r", 16))
 
     for trial_id in range(1, max_trials + 1):
         check()
-        hypothesis = "Seed LoRA fine-tuning on initial training pairs"
-        if trial_id > 1:
-            failures = (best_result or {}).get("train_failures") or []
-            if is_demo_proposer:
-                added = demo_extra_pairs
-                hypothesis = f"Self-play round {trial_id}: augmented with {len(added)} hard disambiguation pairs"
-            else:
-                sys_prompt = (
-                    "You are the teacher in a recursive self-play distillation loop. "
-                    "Given the task prompt, existing training pairs, and the student model's recent mistakes, "
-                    "generate 6 NEW high-leverage, tricky training pairs targeting those exact failure modes "
-                    '(never copy holdout). Return JSON only: {"hypothesis": "...", "pairs": [{"input": "...", "target": "..."}]}'
-                )
-                reply = propose([
-                    {"role": "system", "content": _with_guidance(sys_prompt, guidance_text)},
-                    {"role": "user", "content": json.dumps({
-                        "system_prompt": request["system_prompt"],
-                        "existing_pairs": train_pairs[:12],
-                        "student_failures": failures,
-                    }, ensure_ascii=False)},
-                ])
-                parsed = _json_object(reply) or {}
-                raw_pairs = parsed.get("pairs") if isinstance(parsed.get("pairs"), list) else []
-                added = [
-                    {"input": str(p["input"]).strip(), "target": str(p["target"]).strip()}
-                    for p in raw_pairs if isinstance(p, dict) and p.get("input") and p.get("target") is not None
-                ][:10]
-                hypothesis = str(parsed.get("hypothesis") or f"Self-play synthesis (+{len(added)} targeted pairs)")
-            seen = {p["input"].casefold() for p in train_pairs}
-            for p in added:
-                if p["input"].casefold() not in seen:
-                    train_pairs.append(p)
-                    seen.add(p["input"].casefold())
+        live_notes = consume_steering(trial_id)
+        added_pairs: list[dict] = []
+        seen = {p["input"].casefold() for p in train_pairs}
+        for note in live_notes:
+            for ex in note.get("added_examples") or []:
+                if ex["input"].casefold() not in seen:
+                    pair = {"input": ex["input"], "target": ex.get("expected", "")}
+                    train_pairs.append(pair)
+                    added_pairs.append(pair)
+                    seen.add(ex["input"].casefold())
 
+        steer_text = _format_steering_guidance(base_steer_note if trial_id == 1 else "", ux_preset, live_notes)
+        steered_texts = [n["text"] for n in live_notes if n.get("text")]
+        if trial_id == 1 and base_steer_note:
+            steered_texts.insert(0, base_steer_note)
+        parent_id = best_trial_id
+        hypothesis = "Seed LoRA fine-tuning on initial training pairs"
+        if trial_id == 1 and steered_texts:
+            hypothesis = f"Targeted LoRA fine-tuning ({steered_texts[-1][:80]})"
+        elif trial_id == 1 and added_pairs:
+            hypothesis = f"Fine-tuning with +{len(added_pairs)} new user examples"
+
+        if trial_id > 1 or (trial_id == 1 and steered_texts and not is_demo_proposer):
+            if trial_id > 1:
+                failures = (best_result or {}).get("train_failures") or []
+                if is_demo_proposer:
+                    added = demo_extra_pairs
+                    hypothesis = f"Self-play round {trial_id}: augmented with {len(added)} hard disambiguation pairs"
+                    if steered_texts:
+                        hypothesis = f"{hypothesis} (steered: {steered_texts[-1][:70]})"
+                else:
+                    progress({
+                        "stage": f"propose_selfplay_trial_{trial_id}", "trials": len(trials), "planned_trials": max_trials,
+                        "baseline_metric": baseline_score_ref,
+                        "best_metric": None if best_score < 0 else best_score, "direction": "higher",
+                        "gpu_seconds": round(gpu_seconds_total, 2),
+                        "trace": [_trace_entry(t) for t in trials],
+                        "active_trial": {
+                            "id": trial_id, "parent_trial_id": parent_id, "phase": "proposing",
+                            "hypothesis": steered_texts[-1] if steered_texts else "Generating targeted practice examples...",
+                            "plain_summary": f"Synthesizing examples for: {steered_texts[-1][:85]}" if steered_texts else "Creating tricky practice examples for mistakes...",
+                            "change_tags": ["Steered"] if steered_texts else ["Proposing"],
+                            "steered": bool(steered_texts), "started_at": time.time(),
+                        },
+                    })
+                    sys_prompt = (
+                        "You are the teacher in a recursive self-play distillation loop. "
+                        "Given the task prompt, existing training pairs, and the student model's recent mistakes, "
+                        "generate 6 NEW high-leverage, tricky training pairs targeting those exact failure modes "
+                        '(never copy holdout). Return JSON only: {"hypothesis": "short plain-English summary", "pairs": [{"input": "...", "target": "..."}]}'
+                    )
+                    reply = propose([
+                        {"role": "system", "content": _with_guidance(sys_prompt, guidance_text, steer_text)},
+                        {"role": "user", "content": json.dumps({
+                            "system_prompt": request["system_prompt"],
+                            "existing_pairs": train_pairs[:12],
+                            "student_failures": failures,
+                        }, ensure_ascii=False)},
+                    ])
+                    parsed = _json_object(reply) or {}
+                    raw_pairs = parsed.get("pairs") if isinstance(parsed.get("pairs"), list) else []
+                    added = [
+                        {"input": str(p["input"]).strip(), "target": str(p["target"]).strip()}
+                        for p in raw_pairs if isinstance(p, dict) and p.get("input") and p.get("target") is not None
+                    ][:10]
+                    hypothesis = str(parsed.get("hypothesis") or f"Self-play synthesis (+{len(added)} targeted pairs)")
+                for p in added:
+                    if p["input"].casefold() not in seen:
+                        train_pairs.append(p)
+                        added_pairs.append(p)
+                        seen.add(p["input"].casefold())
+
+        cfg = {"epochs": request["epochs"], "lr": request["lr"], "lora_r": lora_r}
+        tags = _extract_change_tags("selfplay-sft", hypothesis, config=cfg, added_count=len(added_pairs), steered=bool(steered_texts))
+        summary = _plain_summary("selfplay-sft", hypothesis)
         progress({
             "stage": f"selfplay_gpu_trial_{trial_id}", "trials": len(trials), "planned_trials": max_trials,
+            "baseline_metric": baseline_score_ref,
             "best_metric": None if best_score < 0 else best_score, "direction": "higher",
             "gpu_seconds": round(gpu_seconds_total, 2),
-            "trace": [{"id": t["id"], "status": t["status"], "metric": t.get("metric"), "hypothesis": t.get("hypothesis", "")} for t in trials],
+            "trace": [_trace_entry(t) for t in trials],
+            "active_trial": {
+                "id": trial_id, "parent_trial_id": parent_id, "phase": "evaluating_gpu",
+                "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+                "steered": bool(steered_texts), "started_at": time.time(),
+            },
         })
         ev = gpu_eval("selfplay-sft", {
             "base_model": request["base_model"],
@@ -946,24 +1382,35 @@ def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_propo
             "holdout": request["task"]["holdout"],
             "objective": request["objective"],
             "scoring": request["scoring"],
-            "config": {"epochs": request["epochs"], "lr": request["lr"], "lora_r": 16},
+            "config": cfg,
         })
         gpu_seconds_total += float(ev.get("gpu_seconds") or 0.0)
         gpu_name = ev.get("gpu_name") or gpu_name
         if not ev.get("ok"):
-            trials.append({"id": trial_id, "status": "failed", "metric": None, "hypothesis": hypothesis, "error": ev.get("error")})
+            trials.append({
+                "id": trial_id, "parent_trial_id": parent_id, "status": "failed", "metric": None,
+                "hypothesis": hypothesis, "plain_summary": _plain_summary("selfplay-sft", hypothesis, status="failed", error=ev.get("error")),
+                "change_tags": tags, "steered_notes": steered_texts, "config": cfg, "error": ev.get("error"),
+            })
             continue
+        if baseline_score_ref is None:
+            baseline_score_ref = float(ev["baseline_score"])
         score = float(ev["candidate_score"])
         kept = score > best_score
         trials.append({
-            "id": trial_id, "status": "kept" if kept else "discarded",
+            "id": trial_id, "parent_trial_id": parent_id, "status": "kept" if kept else "discarded",
             "metric": score, "baseline_score": ev["baseline_score"], "candidate_score": score,
             "train_pairs_count": len(train_pairs), "epoch_losses": ev.get("epoch_losses"),
-            "hypothesis": hypothesis, "checkpoint_id": ev.get("checkpoint_id"), "gpu_seconds": ev.get("gpu_seconds"),
+            "added_pairs": added_pairs[:12],
+            "train_pairs_snapshot": [{"input": p["input"], "expected": p["target"]} for p in train_pairs[:32]],
+            "config": cfg,
+            "hypothesis": hypothesis, "plain_summary": summary, "change_tags": tags,
+            "steered_notes": steered_texts, "checkpoint_id": ev.get("checkpoint_id"), "gpu_seconds": ev.get("gpu_seconds"),
         })
         if kept:
             best_score = score
             best_result = ev
+            best_trial_id = trial_id
             if target is not None and best_score >= target:
                 break
 
@@ -988,6 +1435,7 @@ def _run_selfplay_sft(request, propose, gpu_eval, check, progress, is_demo_propo
         "target_score": target,
         "target_reached": target is not None and best_score >= target,
         "accepted": accepted,
+        "best_trial_id": best_trial_id,
         "evidence": evidence,
         "checkpoint_id": best_result["checkpoint_id"],
         "artifact_bytes": best_result.get("artifact_bytes"),

@@ -207,6 +207,60 @@ class DeepLearningUnitTest(unittest.TestCase):
         with self.assertRaises(MethodError):
             validate_dl_request({"loop": "kernel-evolve", "reference_code": "def wrong(x): return x"})
 
+    def test_modal_client_follows_same_origin_303_and_blocks_cross_origin(self):
+        secret = "redirect_test_secret_987654321"
+        state = {"poll_hits": 0}
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                if self.headers.get("Authorization") != f"Bearer {secret}":
+                    self.send_response(403); self.end_headers(); return
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                if self.path == "/run/autoresearch":
+                    self.send_response(303)
+                    self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/poll/1")
+                    self.end_headers()
+                    return
+                if self.path == "/run/kernel-evolve":
+                    self.send_response(303)
+                    self.send_header("Location", "https://evil.example.com/steal")
+                    self.end_headers()
+                    return
+                self.send_response(404); self.end_headers()
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != f"Bearer {secret}":
+                    self.send_response(403); self.end_headers(); return
+                if self.path == "/poll/1":
+                    state["poll_hits"] += 1
+                    body = json.dumps({"ok": True, "val_loss": 0.42, "gpu_seconds": 3.0}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404); self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            client = ModalClient(f"http://127.0.0.1:{srv.server_port}", secret)
+            out = client.run("autoresearch", {"code": "x=1", "time_budget_sec": 10}, gpu="L4", timeout=10.0)
+            self.assertTrue(out["ok"])
+            self.assertAlmostEqual(out["val_loss"], 0.42)
+            self.assertEqual(state["poll_hits"], 1)
+            from rsi_library.gateway.modal_client import ModalError
+            with self.assertRaises(ModalError):
+                client.run("kernel-evolve", {"reference_code": "", "candidate_code": ""}, gpu="L4", timeout=10.0)
+        finally:
+            srv.shutdown(); srv.server_close()
+
 
 class DeepLearningGatewayEndToEndTest(unittest.TestCase):
     def setUp(self):
@@ -451,6 +505,232 @@ class DeepLearningGatewayEndToEndTest(unittest.TestCase):
         self.assertEqual(evo_final["active_generation"], 2)
         self.assertEqual(evo_final["pending_trajectories"], 0)
         self.assertAlmostEqual(evo_final["active_benchmark_score"], 0.875, places=3)
+
+    def test_live_rsi_canvas_presets_steering_branching_and_isolation(self):
+        # 0. /canvas.js asset is served with strict CSP
+        c_code, c_body, c_hdrs = self._req("/canvas.js")
+        self.assertEqual(c_code, 200)
+        self.assertIn("RSICanvas", c_body.decode("utf-8"))
+        self.assertIn("default-src 'self'", c_hdrs.get("Content-Security-Policy", ""))
+
+        # 1. Launch autoresearch using beginner presets + plain-English steering note
+        code, ar_q = self._json("/v1/optimize", token=self.key, payload={
+            "loop": "autoresearch",
+            "gpu": "L4",
+            "max_trials": 2,
+            "steering_note": "Focus on AdamW optimizer",
+            "ux_preset": {"intensity": "quick", "capacity": "large", "exploration": "bold"},
+        })
+        self.assertEqual(code, 202)
+        canvas_id = ar_q["canvas_id"]
+        self.assertEqual(canvas_id, ar_q["id"])
+        self.assertEqual(ar_q["request"]["time_budget_sec"], 10)
+        self.assertEqual(ar_q["request"]["steering_note"], "Focus on AdamW optimizer")
+
+        # 2. Enqueue live mid-run steering while queued
+        st_code, st_out = self._json(f"/v1/jobs/{ar_q['id']}/steer", token=self.key, payload={
+            "instruction": "Also add cosine learning rate decay",
+        })
+        self.assertEqual(st_code, 200)
+        self.assertEqual(len(st_out["job"]["steering_queue"]), 1)
+        self.assertTrue(st_out["canvas"]["any_running"])
+
+        # 3. Run worker; steering note must be consumed and recorded on node #1
+        worker = Worker(Store(self.db_path), self.adapters, self.models, modal_client=self.modal_client)
+        self.assertTrue(worker.once())
+
+        cv_code, cv_raw, cv_hdrs = self._req(f"/v1/canvases/{canvas_id}", token=self.key)
+        self.assertEqual(cv_code, 200)
+        etag = cv_hdrs.get("ETag")
+        self.assertTrue(etag)
+        canvas = json.loads(cv_raw)
+        self.assertFalse(canvas["any_running"])
+        self.assertEqual(len(canvas["nodes"]), 3)  # baseline + 2 rounds
+        self.assertEqual(len(canvas["edges"]), 2)
+        self.assertIsNotNone(canvas["champion_node_id"])
+        r1 = next(n for n in canvas["nodes"] if n["trial_id"] == 1)
+        self.assertTrue(r1["steered"])
+        self.assertIn("Also add cosine learning rate decay", " ".join(r1["steered_notes"]))
+        self.assertTrue(r1["plain_summary"])
+        self.assertTrue(r1["change_tags"])
+
+        # Conditional polling 304 Not Modified check
+        req304 = Request(
+            f"{self.base}/v1/canvases/{canvas_id}",
+            headers={"Authorization": f"Bearer {self.key}", "If-None-Match": etag},
+        )
+        with self.assertRaises(HTTPError) as ctx304:
+            urlopen(req304, timeout=5)
+        self.assertEqual(ctx304.exception.code, 304)
+
+        # Steering a completed job returns 409 Conflict with helpful hint to branch
+        with self.assertRaises(HTTPError) as ctx_done_steer:
+            self._req(f"/v1/jobs/{ar_q['id']}/steer", token=self.key, payload={"instruction": "too late"})
+        self.assertEqual(ctx_done_steer.exception.code, 409)
+
+        # 4. Preview plain-English edit before branching (demo mode)
+        pv_code, pv_out = self._json("/v1/canvas/rewrite-preview", token=self.key, payload={
+            "loop": "autoresearch",
+            "instruction": "Tie input and output embeddings to save parameters",
+        })
+        self.assertEqual(pv_code, 200)
+        self.assertIn("Tie input and output embeddings", pv_out["summary"])
+        self.assertGreaterEqual(len(pv_out["bullets"]), 2)
+
+        # 5. Branch from trial_id=1 on the canvas — skips redundant baseline GPU eval!
+        calls_before_branch = len(self.fake_modal.calls)
+        br_code, br_out = self._json(f"/v1/jobs/{ar_q['id']}/branch", token=self.key, payload={
+            "trial_id": 1,
+            "steering_note": "Try larger batch size",
+            "max_trials": 1,
+            "ux_preset": {"intensity": "deep"},
+        })
+        self.assertEqual(br_code, 202)
+        branch_job = br_out["job"]
+        self.assertEqual(branch_job["canvas_id"], canvas_id)
+        self.assertEqual(branch_job["parent_job_id"], ar_q["id"])
+        self.assertEqual(branch_job["parent_trial_id"], 1)
+        self.assertTrue(worker.once())
+        # Only 1 GPU call for the 1-trial branch (baseline inherited from node 1!)
+        self.assertEqual(len(self.fake_modal.calls) - calls_before_branch, 1)
+
+        _, canvas2 = self._json(f"/v1/canvases/{canvas_id}", token=self.key)
+        self.assertEqual(canvas2["branch_count"], 2)
+        self.assertEqual(len(canvas2["nodes"]), 4)  # root(0,1,2) + branch(1) collapsed onto parent
+        branch_edge = next((e for e in canvas2["edges"] if e["kind"] == "branch"), None)
+        self.assertIsNotNone(branch_edge)
+        self.assertEqual(branch_edge["from"], f"{ar_q['id']}:1")
+
+        # 6. Shared proof link includes full read-only canvas tree
+        _, shared = self._json(f"/v1/share/{branch_job['share_id']}")
+        self.assertEqual(shared["canvas"]["branch_count"], 2)
+        self.assertEqual(len(shared["canvas"]["nodes"]), 4)
+        self.assertFalse(any(n["can_branch"] for n in shared["canvas"]["nodes"]))
+
+        # 7. Workspace isolation: another workspace cannot read, steer, or branch this canvas
+        with self.assertRaises(HTTPError) as ctx_iso1:
+            self._req(f"/v1/canvases/{canvas_id}", token=self.poor_key)
+        self.assertEqual(ctx_iso1.exception.code, 404)
+        with self.assertRaises(HTTPError) as ctx_iso2:
+            self._req(f"/v1/jobs/{ar_q['id']}/branch", token=self.poor_key, payload={"trial_id": 1})
+        self.assertEqual(ctx_iso2.exception.code, 400)
+
+        # 8. Teach From Mistake branching on selfplay-sft (appends added_examples cleanly)
+        _, sp_q = self._json("/v1/optimize", token=self.key, payload={
+            "loop": "selfplay-sft", "gpu": "L4", "max_trials": 1,
+        })
+        self.assertTrue(worker.once())
+        _, sp_br = self._json(f"/v1/jobs/{sp_q['id']}/branch", token=self.key, payload={
+            "trial_id": 1,
+            "steering_note": "Fix login lockout confusion",
+            "added_examples": [{"input": "Locked out on billing screen!", "expected": "T1-IAM"}],
+            "max_trials": 1,
+        })
+        self.assertTrue(worker.once())
+        # Verify the newly added example reached Modal GPU training payload
+        last_sp_call = [c for c in self.fake_modal.calls if c["kind"] == "selfplay-sft"][-1]
+        self.assertTrue(any(p["input"] == "Locked out on billing screen!" for p in last_sp_call["payload"]["train_pairs"]))
+
+        # 9. MCP get_canvas + branch_run parity
+        _, mcp_cv = self._json("/mcp", token=self.key, payload={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_canvas", "arguments": {"canvas_id": canvas_id}},
+        })
+        mcp_cv_data = json.loads(mcp_cv["result"]["content"][0]["text"])
+        self.assertEqual(mcp_cv_data["branch_count"], 2)
+
+        _, mcp_br = self._json("/mcp", token=self.key, payload={
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "branch_run", "arguments": {"job_id": ar_q["id"], "trial_id": 2, "steering_note": "MCP steered branch", "max_trials": 1}},
+        })
+        mcp_br_data = json.loads(mcp_br["result"]["content"][0]["text"])
+        self.assertEqual(mcp_br_data["canvas"]["branch_count"], 3)
+        self.assertTrue(worker.once())
+
+    def test_agent_driven_run_gpu_trial_rest_and_mcp(self):
+        # 1. Trial 0 (baseline autoresearch via POST /v1/gpu/trial)
+        code0, out0 = self._json("/v1/gpu/trial", token=self.key, payload={
+            "loop": "autoresearch",
+            "gpu": "L4",
+            "goal": "Minimize held-out validation loss",
+            "hypothesis": "Baseline SGD script",
+            "time_budget_sec": 15,
+            "code": "# baseline\nprint('RSI_RESULT:{\"val_loss\": 2.2}')\n",
+        })
+        self.assertEqual(code0, 200)
+        self.assertTrue(out0["ok"])
+        self.assertTrue(out0["kept"])
+        job_id = out0["job_id"]
+        self.assertAlmostEqual(out0["baseline_metric"], 2.20, places=4)
+        self.assertAlmostEqual(out0["best_metric"], 2.20, places=4)
+        self.assertTrue(out0["share_url"])
+        self.assertTrue(out0["download_url"])
+        spent_after_0 = out0["usage"]["spent_microusd"]
+        self.assertGreater(spent_after_0, 0)
+        # Job usage matches workspace spend (no double-charging!)
+        self.assertEqual(out0["job"]["usage"]["spent_microusd"], spent_after_0)
+
+        # 2. Trial 1 (strict improvement appended to same job_id)
+        code1, out1 = self._json("/v1/gpu/trial", token=self.key, payload={
+            "job_id": job_id,
+            "hypothesis": "Switch to AdamW + cosine decay",
+            "code": "# adamw winner\nprint('RSI_RESULT:{\"val_loss\": 0.12}')\n",
+        })
+        self.assertEqual(code1, 200)
+        self.assertTrue(out1["kept"])
+        self.assertEqual(out1["best_trial_id"], 1)
+        self.assertAlmostEqual(out1["best_metric"], 0.12, places=4)
+        self.assertEqual(len(out1["canvas"]["nodes"]), 2)
+        self.assertIn("+ # adamw winner", out1["trial"]["diff"].replace("+# ", "+ # "))
+
+        # Download winning artifact returns Trial 1 code
+        art_code, art_bytes, _ = self._req(f"/v1/jobs/{job_id}/artifact", token=self.key)
+        self.assertEqual(art_code, 200)
+        self.assertIn(b"# adamw winner", art_bytes)
+
+        # 3. Insufficient credits returns 402
+        with self.assertRaises(HTTPError) as ctx_poor:
+            self._req("/v1/gpu/trial", token=self.poor_key, payload={
+                "loop": "autoresearch", "gpu": "L4", "code": "print('RSI_RESULT:{\"val_loss\": 1.0}')",
+            })
+        self.assertEqual(ctx_poor.exception.code, 402)
+
+        # 4. Workspace isolation: another workspace cannot append to job_id
+        other_ws = self.store.create_workspace("other", 5_000_000)
+        other_key = self.store.create_key(other_ws, "write")["token"]
+        with self.assertRaises(HTTPError) as ctx_iso:
+            self._req("/v1/gpu/trial", token=other_key, payload={
+                "job_id": job_id, "code": "print('RSI_RESULT:{\"val_loss\": 0.01}')",
+            })
+        self.assertEqual(ctx_iso.exception.code, 400)
+
+        # 5. MCP run_gpu_trial for kernel-evolve (inherits reference_code on follow-up trial!)
+        ref_src = "import torch\ndef reference_op(x): return x * 2\n"
+        cand0 = "import torch\ndef candidate_op(x): return x * 2\n"
+        cand1 = "import torch\ndef candidate_op(x): return x + x\n"
+        _, mcp0 = self._json("/mcp", token=self.key, payload={
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {"name": "run_gpu_trial", "arguments": {
+                "loop": "kernel-evolve", "gpu": "L4", "hypothesis": "Baseline kernel",
+                "reference_code": ref_src, "candidate_code": cand0,
+            }},
+        })
+        k0 = json.loads(mcp0["result"]["content"][0]["text"])
+        self.assertTrue(k0["ok"])
+        self.assertAlmostEqual(k0["best_metric"], 1.0, places=2)
+
+        _, mcp1 = self._json("/mcp", token=self.key, payload={
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "run_gpu_trial", "arguments": {
+                "job_id": k0["job_id"], "hypothesis": "Fused Triton kernel",
+                "candidate_code": cand1,
+            }},
+        })
+        k1 = json.loads(mcp1["result"]["content"][0]["text"])
+        self.assertTrue(k1["ok"])
+        self.assertTrue(k1["kept"])
+        self.assertAlmostEqual(k1["best_metric"], 14.5, places=2)
+        self.assertEqual(k1["best_trial_id"], 1)
 
 
 if __name__ == "__main__":

@@ -177,6 +177,9 @@ class Worker:
             check()
             return result
 
+        def consume_steering(trial_id: int) -> list[dict]:
+            return self.store.consume_steering(job_id, lease, trial_id)
+
         return execute_dl_loop(
             request,
             propose=propose,
@@ -185,6 +188,7 @@ class Worker:
             progress=progress,
             is_demo_proposer=proposer_model.demo,
             meta_guidance=meta_ctx,
+            consume_steering=consume_steering,
         )
 
     def _run_prompt(
@@ -237,6 +241,7 @@ class Worker:
         return adapter.execute(
             request, route["method"], complete, check,
             call_capacity=capacity, progress=progress, concurrency=concurrency,
+            consume_steering=lambda trial_id: self.store.consume_steering(job_id, lease, trial_id),
         )
 
     @staticmethod

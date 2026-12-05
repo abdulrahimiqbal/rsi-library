@@ -557,6 +557,10 @@ def _expand_shorthand(payload: object) -> dict:
         if "artifact" in raw:
             raise MethodError("Provide one of prompt, steps, or artifact.")
         raw["artifact"] = {"type": "prompt-chain", "steps": raw.pop("steps")}
+    if "method_options" in raw and isinstance(raw["method_options"], dict):
+        opts = raw.pop("method_options")
+        if "max_trials" in opts and "max_trials" not in raw:
+            raw["max_trials"] = opts["max_trials"]
     if "target_model" in raw:
         if "model" in raw:
             raise MethodError("Provide either target_model or model, not both.")
@@ -582,7 +586,10 @@ def validate_request(payload: object, extra_method_ids: Collection[str] = ()) ->
     expanded = _expand_shorthand(payload)
     raw = _fields(
         expanded, "job", {"method", "artifact", "task", "budget"},
-        {"max_trials", "model", "proposer_model", "seed", "objective", "scoring", "data_policy", "holdout_repeats"},
+        {
+            "max_trials", "model", "proposer_model", "seed", "objective", "scoring",
+            "data_policy", "holdout_repeats", "template", "goal", "steering_note",
+        },
     )
     method = raw["method"]
     if not isinstance(method, str) or (method != "auto" and method not in _METHODS and method not in extra_method_ids):
@@ -620,6 +627,12 @@ def validate_request(payload: object, extra_method_ids: Collection[str] = ()) ->
         normalized["model"] = _model_id(raw["model"], "model")
     if "proposer_model" in raw:
         normalized["proposer_model"] = _model_id(raw["proposer_model"], "proposer_model")
+    if "template" in raw and raw["template"] is not None:
+        normalized["template"] = _string(raw["template"], "template", 128)
+    if "goal" in raw and raw["goal"] is not None:
+        normalized["goal"] = _string(raw["goal"], "goal", 2_000, empty=True)
+    if "steering_note" in raw and raw["steering_note"] is not None:
+        normalized["steering_note"] = _string(raw["steering_note"], "steering_note", 1_000, empty=True)
     if method in _METHODS and method not in compatible_methods(normalized):
         raise MethodError(
             f"{method} does not support this {artifact['type']} artifact. "
@@ -833,12 +846,38 @@ def _view(trial: Trial) -> _Trial:
     ])
 
 
-def _proposer(method: str, original: dict, invoke: Completion, objective: str, scoring: dict) -> Callable[[ProposalContext], Proposal]:
+def _proposer(
+    method: str,
+    original: dict,
+    invoke: Completion,
+    objective: str,
+    scoring: dict,
+    *,
+    goal: str = "",
+    steering_note: str = "",
+    consume_steering: Callable[[int], list[dict]] | None = None,
+) -> Callable[[ProposalContext], Proposal]:
+    proposal_round = 0
+
     def propose(context: ProposalContext) -> Proposal:
+        nonlocal proposal_round
+        proposal_round += 1
         parents = [_view(trial) for trial in (context.parents or (context.parent,))]
-        output = invoke("propose", _proposal_messages(method, parents, context.rng, objective, scoring))
+        live_notes = consume_steering(proposal_round) if consume_steering else []
+        notes: list[str] = []
+        if proposal_round == 1 and steering_note:
+            notes.append(steering_note)
+        for item in live_notes:
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                notes.append(txt)
+        output = invoke(
+            "propose",
+            _proposal_messages(method, parents, context.rng, objective, scoring, goal=goal, steering_notes=notes),
+        )
         try:
-            return Proposal(_candidate(output, method, original))
+            note_summary = f"Steered: {notes[-1][:80]}" if notes else ""
+            return Proposal(_candidate(output, method, original), note=note_summary)
         except MethodError as exc:
             raise ProposalRejected(str(exc)) from None
 
@@ -856,7 +895,14 @@ def _examples(trial: _Trial, rng: random.Random) -> list[dict]:
 
 
 def _proposal_messages(
-    method: str, parents: list[_Trial], rng: random.Random, objective: str, scoring: dict,
+    method: str,
+    parents: list[_Trial],
+    rng: random.Random,
+    objective: str,
+    scoring: dict,
+    *,
+    goal: str = "",
+    steering_notes: list[str] | None = None,
 ) -> list[dict[str, str]]:
     artifact = parents[0].artifact
     directions = {
@@ -878,6 +924,10 @@ def _proposal_messages(
         system += artifact.get("improver", _DEFAULT_IMPROVER)
     else:
         system += ' Return {"text":"revised task prompt"}.'
+    if goal:
+        system += f"\nTarget goal: {goal}"
+    if steering_notes:
+        system += "\nUser steering instructions (follow closely):\n" + "\n".join(f"- {n}" for n in steering_notes)
     evidence = [
         {"artifact": trial.artifact, "score": trial.score, "examples": _examples(trial, rng)}
         for trial in parents
@@ -992,12 +1042,16 @@ def verify_candidate(
         elif a_score < b_score - 1e-12 and len(regressed_cases) < 5:
             regressed_cases.append(entry)
 
+    chosen = candidate if accepted else original
     return {
+        "metric_name": "holdout",
+        "direction": "higher",
         "baseline_holdout": evidence["baseline_score"],
         "candidate_holdout": evidence["candidate_score"],
         "accepted": accepted,
         "candidate": candidate,
-        "artifact": candidate if accepted else original,
+        "artifact": chosen,
+        "winner": chosen,
         "prompt_diff": _prompt_diff(original, candidate),
         "fixed_cases": fixed_cases,
         "regressed_cases": regressed_cases,
@@ -1007,12 +1061,49 @@ def verify_candidate(
     }
 
 
-def _trace(records: list[dict]) -> list[dict]:
-    return [
-        {"id": record["id"], "parent_ids": list(record["parent_ids"]),
-         "status": "invalid" if record["status"] == "rejected" else record["status"], "score": record["score"]}
-        for record in records
-    ]
+def _trace(records: list[dict], *, include_snapshot: bool = False) -> list[dict]:
+    out: list[dict] = []
+    best_so_far: float | None = None
+    for record in records:
+        raw_status = "invalid" if record["status"] == "rejected" else record["status"]
+        score = record["score"]
+        parent_ids = list(record["parent_ids"])
+        parent_trial_id = parent_ids[0] if parent_ids else None
+        note = str(record.get("note") or "").strip()
+        if record["id"] == 0:
+            summary = "Starting prompt baseline"
+            tags = ["Baseline"]
+            if isinstance(score, (int, float)):
+                best_so_far = float(score)
+        elif raw_status in ("invalid", "duplicate"):
+            summary = note[:120] or ("Duplicate rewrite skipped" if raw_status == "duplicate" else "Invalid rewrite skipped")
+            tags = ["Skipped"]
+        else:
+            steered = note.lower().startswith("steered:")
+            improved = isinstance(score, (int, float)) and (best_so_far is None or float(score) > best_so_far + 1e-9)
+            if improved:
+                best_so_far = float(score)
+                raw_status = "kept"
+            elif raw_status == "evaluated":
+                raw_status = "discarded"
+            summary = note if note else (f"Combined revisions {parent_ids[0]} & {parent_ids[1]}" if len(parent_ids) > 1 else f"Prompt revision #{record['id']}")
+            tags = (["Steered"] if steered else []) + (["Improved Prompt"] if improved else ["Prompt Variant"])
+        entry = {
+            "id": record["id"],
+            "parent_ids": parent_ids,
+            "parent_trial_id": parent_trial_id,
+            "status": raw_status,
+            "score": score,
+            "metric": score,
+            "hypothesis": summary,
+            "plain_summary": summary,
+            "change_tags": tags[:3],
+            "steered": note.lower().startswith("steered:"),
+        }
+        if include_snapshot and isinstance(record.get("candidate"), dict):
+            entry["artifact_snapshot"] = record["candidate"]
+        out.append(entry)
+    return out
 
 
 def execute(
@@ -1024,6 +1115,7 @@ def execute(
     call_capacity: int | None = None,
     progress: Progress | None = None,
     concurrency: int = 1,
+    consume_steering: Callable[[int], list[dict]] | None = None,
 ) -> dict:
     """Run one optimization algorithm and independently verify its winner on holdout."""
     if method_id not in compatible_methods(request) or request["method"] not in ("auto", method_id):
@@ -1059,30 +1151,57 @@ def execute(
 
     trace: list[dict] = []
     best_train: float | None = None
+    active_trial: dict | None = None
 
     def report(stage: str, trials: int) -> None:
         check()
         if progress is not None:
             with calls_lock:
                 current_calls = calls
-            progress({
+            payload = {
                 "stage": stage, "calls": current_calls, "trials": trials, "planned_trials": planned,
-                "best_train": best_train, "trace": trace,
-            })
+                "best_train": best_train, "best_metric": best_train, "direction": "higher", "trace": trace,
+            }
+            if active_trial is not None:
+                payload["active_trial"] = active_trial
+            progress(payload)
 
     stage = "baseline_train"
 
     def observe(event: dict) -> None:
-        nonlocal stage, trace, best_train
+        nonlocal stage, trace, best_train, active_trial
         stage, trace, best_train = event["stage"], _trace(event["trace"]), event["best_score"]
-        report(stage, max(0, event["round"] - 1))
+        rnd = event.get("round", 0)
+        if stage in ("propose", "candidate_train", "baseline_train"):
+            parent_id = None if rnd == 0 else max((t["id"] for t in trace if t["status"] in ("baseline", "kept", "evaluated")), default=0)
+            active_trial = {
+                "id": rnd, "parent_trial_id": parent_id,
+                "phase": "proposing" if stage == "propose" else "evaluating",
+                "hypothesis": "Scoring starting prompt..." if stage == "baseline_train" else ("Rewriting prompt..." if stage == "propose" else f"Testing revision #{rnd}..."),
+                "plain_summary": "Scoring starting prompt" if stage == "baseline_train" else ("AI rewriting prompt..." if stage == "propose" else f"Checking revision #{rnd} on examples"),
+                "change_tags": ["Baseline"] if stage == "baseline_train" else ["Rewriting"],
+            }
+        else:
+            active_trial = None
+        report(stage, max(0, rnd - 1))
 
     search_id, search = _SEARCHES[method_id]
     name, description, _ = _METHODS[method_id]
     registry = Registry()
     registry.register("target", "artifact", _ArtifactTarget(original, invoke, lambda: stage),
                       name="Submitted artifact", description="The prompt or prompt chain being improved.")
-    registry.register("proposer", method_id, _proposer(method_id, original, invoke, objective, scoring), name=name, description=description)
+    registry.register(
+        "proposer",
+        method_id,
+        _proposer(
+            method_id, original, invoke, objective, scoring,
+            goal=str(request.get("goal") or ""),
+            steering_note=str(request.get("steering_note") or ""),
+            consume_steering=consume_steering,
+        ),
+        name=name,
+        description=description,
+    )
     registry.register("judge", objective, _judge_component(scorer), name=objective, description="The job's scoring objective.")
     registry.register("search", search_id, search, name=search_id, description="How this optimizer picks parents.")
     registry.register("harness", "training-fixtures", _TrainingFixtures(scorer, invoke, lambda: stage, concurrency=concurrency),
@@ -1097,8 +1216,9 @@ def execute(
         Controls(skip_duplicates=True, record_rejections=True, evaluation_key=_execution_identity, observe=observe),
     )
 
-    trace = _trace(outcome["trials"])
+    trace = _trace(outcome["trials"], include_snapshot=True)
     best_train = outcome["best_score"]
+    active_trial = None
     verified = verify_candidate(
         request, outcome["best_candidate"], invoke, lambda name: report(name, planned), concurrency=concurrency,
     )

@@ -1,8 +1,32 @@
-# RSI Library — Deep-Learning Recursive Self-Improvement on Serverless GPUs
+# RSI Library — Serverless GPU Optimization Lab for Coding Agents
 
-**Bridge any AI chat (MCP) or API directly to Modal GPUs** to run real deep-learning Recursive Self-Improvement (RSI) loops — evolving PyTorch training code, fusing Triton GPU kernels, and RL-finetuning LoRA model weights — all verified on unseen holdout data and metered from one prepaid credit balance.
+**Give Claude Code, Cursor, Codex, and AI agents a verifiable serverless GPU optimization loop over MCP or REST.**
 
-## 4 Deep-Learning GPU Loops (`$0` idle on Modal)
+Connect your agent to `https://rsilibrary.xyz/mcp` and let it propose, benchmark, and promote real PyTorch training runs, Triton CUDA kernels, and scientific GPU optimizations on `$0`-idle Modal NVIDIA GPUs (`T4`, `L4`, `A10G`, `A100`) — with strict metric promotion, Live Canvas evolution trees, unified diffs, shareable `/runs/shr_...` proof pages, and downloadable winners.
+
+---
+
+## Proof of Concept: New World Record on Erdős (1962) $K_4$ Ramsey Multiplicity ($C_{89a}$)
+
+To prove RSI Library's agent-driven serverless GPU loop on an open mathematical problem tracked on [`teorth/optimizationproblems`](https://github.com/teorth/optimizationproblems/blob/main/constants/89a.md), we ran 4 rounds of exact `float64` active-set projected L-BFGS on Modal **NVIDIA A100** GPUs via RSI Library's `run_gpu_trial` workflow:
+
+- **New Certified Upper Bound:**
+  $$C_{89a} \le \frac{3402599865074642607619208992710681433031188189}{112897522567561279654024573755282330124025856000} = 0.0301388355359031400492548\ldots < 0.0301388356$$
+- **Beats prior all-time record `[Ina2026]`** (`0.0301388365448629`, 7,680 blocks, $D = 2^{24}$) by an exact rational margin of **`1.00896 × 10⁻⁹`**, using **half the blocks** (`3,840` equal-weight blocks) and a **16× smaller denominator** ($D = 2^{20}$).
+- **Triple Independent Exact Certification:** Verified bit-for-bit identically by (1) a zero-float C99 pure 128/256-bit integer verifier, (2) a zero-float C99 8-prime modular CRT + check-prime verifier, and (3) a 100% symmetry-free full `3,840`-row 12-prime CRT + check-prime verifier on A100 — plus exact bit-for-bit replays of `[SK2026]` and `[Asl2026]` and $O(N^4)$ brute-force & planted negative controls.
+- **Full Certificate, Witness & Verifiers:** [`examples/erdos_c89a/`](examples/erdos_c89a/README.md).
+
+---
+
+## Two Ways Coding Agents Use RSI Library
+
+### Mode 1 (Recommended): Agent-as-Proposer (`run_gpu_trial` / `POST /v1/gpu/trial`)
+Your coding agent (**Claude Code, Cursor, Codex, Antigravity**) is already a frontier LLM — **no server-side `OPENROUTER_API_KEY` required**. Your agent writes the hypothesis & PyTorch/Triton code, calls `run_gpu_trial`, gets back the exact GPU metric, speedup/loss, unified diff, logs, and metered cost, and chains the next trial with `job_id`.
+- Supports **`autoresearch`** (held-out `val_loss` ↓, strict promotion `< best - 1e-12`) and **`kernel-evolve`** (CUDA speedup `x` ↑ verified via `torch.allclose`, strict promotion `> best + 1e-6`).
+- Every trial updates a persistent Live Canvas DAG, a zero-auth shareable `/runs/shr_...` proof link, and a downloadable `winner.py` artifact.
+
+### Mode 2: Autonomous Multi-Trial GPU Loops (`launch_dl_loop` / `POST /v1/optimize`)
+Fire-and-forget multi-trial loops when you want RSI Library's server worker to drive iterations autonomously on Modal GPUs (`$0` idle):
 
 | Loop | What evolves on GPU | Metric | Downloadable artifact |
 | --- | --- | --- | --- |
@@ -13,14 +37,9 @@
 
 *(Plus fast no-GPU prompt/workflow optimization loops: `auto`, `oneshot-v1`, `reflect-v1`, `evolve-v1`, `self-revise-v1`.)*
 
-## Platform Recursive Self-Improvement (Gets Smarter With Usage)
+---
 
-RSI Library improves itself across runs via a 3-tier verified Meta-RSI flywheel (`GET /public/evolution` & MCP `get_evolution`):
-1. **Verified Playbook Bank:** Distills anonymized winning strategies & GPU failure traps from opt-in verified runs (`allow_platform_learning: true`), ranked per `(loop, GPU tier, problem signature)` with Thompson Sampling.
-2. **Hyperparameter & Proposer Bandits:** Empirically tracks gain-per-dollar across hyperparameters and proposer models.
-3. **Self-Trained Proposer Weights (`rsi-proposer-vN`):** Every `RSI_AUTO_EVOLVE_EVERY` (default `5`) verified GPU trajectories, fine-tunes RSI Library's own open LoRA proposer on Modal GPU (`meta-evolve`) and promotes `Gen v(k) → v(k+1)` **only** if it strictly beats the active champion on a locked unseen 8-task GPU Meta-Benchmark.
-
-## Connect from Claude, ChatGPT, Cursor, or Claude Code (MCP)
+## Connect from Claude Code, Cursor, Codex, or ChatGPT (30 Seconds)
 
 Point any MCP client at `https://rsilibrary.xyz/mcp` (Streamable HTTP):
 
@@ -36,45 +55,69 @@ Point any MCP client at `https://rsilibrary.xyz/mcp` (Streamable HTTP):
 ```
 
 Tools exposed over MCP:
-1. `get_catalog` — Inspect all 4 GPU loops, NVIDIA GPU pricing (`T4`, `L4`, `A10G`, `A100`), base LoRA models, prompt optimizers, and balance.
-2. `create_free_key` — Create an instant free-trial workspace API key (`$1.00` GPU credit).
-3. `launch_dl_loop` — Launch `autoresearch`, `kernel-evolve`, `rlvr-grpo`, or `selfplay-sft` on Modal GPUs with optional `target_score` early stopping.
-4. `draft_tests` — Draft train/holdout tests and rubric checks from plain English.
-5. `optimize_prompt` — Run a fast no-GPU prompt optimization loop.
-6. `get_run` — Poll live progress, metric curve, code/prompt diff, `share_url`, and `download_url`.
-7. `buy_credits` — Generate a Stripe Checkout top-up link inside chat.
+1. `create_free_key` — Instant free-trial workspace API key (`$1.00` GPU credit, zero signup friction).
+2. `run_gpu_trial` — Execute a single agent-proposed `autoresearch` or `kernel-evolve` trial on Modal GPUs (`T4`, `L4`, `A10G`, `A100`), tracking champion lineage, unified diff, Live Canvas DAG, and shareable `/runs/shr_...` proof URL.
+3. `get_catalog` — Inspect GPU loops, NVIDIA GPU pricing, base LoRA models, prompt optimizers, and credit balance.
+4. `launch_dl_loop` — Launch autonomous multi-trial `autoresearch`, `kernel-evolve`, `rlvr-grpo`, or `selfplay-sft` runs with optional `target_score` early stopping.
+5. `draft_tests` — Draft train/holdout tests and rubric checks from plain English.
+6. `optimize_prompt` — Run a fast no-GPU prompt optimization loop.
+7. `get_run` — Poll live progress, metric curve, code/prompt diff, `share_url`, and `download_url`.
+8. `buy_credits` — Generate a Stripe Checkout top-up link inside chat.
 
 Or point any assistant at `https://rsilibrary.xyz/llms.txt`.
 
-## Launch via REST API
+---
+
+## Quickstart via REST API
 
 ```sh
-# 1. Instant free API key ($1.00 trial credit)
+# 1. Instant free API key ($1.00 starter GPU credit)
 curl -s -X POST https://rsilibrary.xyz/v1/signup \
   -H "Content-Type: application/json" \
   -d '{}'
 
-# 2. Launch Autoresearch (PyTorch) on a Modal NVIDIA L4 GPU
-curl -s -X POST https://rsilibrary.xyz/v1/optimize \
+# 2. Run Trial 0 directly on a Modal NVIDIA L4 / A100 GPU (no server LLM key needed)
+curl -s -X POST https://rsilibrary.xyz/v1/gpu/trial \
   -H "Authorization: Bearer $RSI_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "loop": "autoresearch",
     "gpu": "L4",
-    "time_budget_sec": 15,
-    "max_trials": 3,
-    "target_score": 0.10,
-    "budget_usd": 1.0
+    "time_budget_sec": 20,
+    "goal": "Minimize held-out validation loss",
+    "hypothesis": "Baseline cosine LR schedule with weight decay 0.01",
+    "code": "import json; print(\"RSI_RESULT:\", json.dumps({\"val_loss\": 0.42}))"
   }'
 
-# 3. Download the verified winner (train.py, kernel.py, or LoRA .zip)
+# 3. Chain Trial 1 onto the same job_id (auto-promotes only if strictly better)
+curl -s -X POST https://rsilibrary.xyz/v1/gpu/trial \
+  -H "Authorization: Bearer $RSI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "job_id": "'"$JOB_ID"'",
+    "loop": "autoresearch",
+    "gpu": "L4",
+    "hypothesis": "Add warmup + AdamW beta2=0.95",
+    "code": "import json; print(\"RSI_RESULT:\", json.dumps({\"val_loss\": 0.31}))"
+  }'
+
+# 4. Download the verified winner (train.py, kernel.py, or LoRA .zip)
 curl -L -H "Authorization: Bearer $RSI_API_KEY" \
   https://rsilibrary.xyz/v1/jobs/$JOB_ID/artifact -o winner.py
 ```
 
+---
+
+## Platform Recursive Self-Improvement (Meta-RSI Flywheel)
+
+RSI Library improves itself across runs (`GET /public/evolution` & MCP `get_evolution`):
+1. **Verified Playbook Bank:** Distills anonymized winning strategies & GPU failure traps from opt-in verified runs (`allow_platform_learning: true`), ranked per `(loop, GPU tier, problem signature)` with Thompson Sampling.
+2. **Hyperparameter & Proposer Bandits:** Empirically tracks gain-per-dollar across hyperparameters and proposer models.
+3. **Self-Trained Proposer Weights (`rsi-proposer-vN`):** Periodically fine-tunes RSI Library's open LoRA proposer on Modal GPU (`meta-evolve`) and promotes `Gen v(k) → v(k+1)` **only** if it strictly beats the active champion on a locked unseen 8-task GPU Meta-Benchmark.
+
 ## Deploy Modal GPU Worker + Railway Gateway
 
-See [deployment/README.md](deployment/README.md) for deploying `modal_worker.py` to Modal GPUs and configuring Railway environment variables (`RSI_MODAL_BASE_URL`, `RSI_MODAL_SHARED_SECRET`, `OPENROUTER_API_KEY`, `STRIPE_SECRET_KEY`).
+See [deployment/README.md](deployment/README.md) for deploying `modal_worker.py` to Modal GPUs and configuring Railway environment variables (`RSI_MODAL_BASE_URL`, `RSI_MODAL_SHARED_SECRET`, optional `OPENROUTER_API_KEY` for autonomous Mode 2 loops, `STRIPE_SECRET_KEY`).
 
 ## Develop & Test Locally
 
