@@ -128,3 +128,24 @@ python3 -m unittest discover -s tests -v
 # Start local workbench:
 python3 -m rsi_library.gateway --db rsi-data/demo.db demo --open
 ```
+
+## Outer-Loop Proof-Discovery RSI (`rsi-outer`) & Erdős #500
+
+`rsi_library.outer_rsi` adds a 4-gate **Prover-vs-GPU-Adversary** engine for open extremal combinatorics problems (such as Erdős Problem #500 / Turán's Tetrahedron Problem):
+
+1. **Gate 1 — Extremal & Boundary Bank:** Checks any proposed inequality `conjecture_margin(T, x, W, d, ops) >= 0` on all verified $5/9$ extremal families (Turán, Brown, Kostochka, asymmetric Kostochka) and boundary $K_4^{(3)}$-free 3-graphons in milliseconds.
+2. **Gate 2 — Compounding Counterexample Bank:** Replays every discrete counterexample discovered in prior rounds before spending a single GPU-second.
+3. **Gate 3 — Serverless Modal A100/L4 Adversary:** Launches continuous differentiable 3-graphon optimization + discrete parallel-tempering attacks on Modal GPUs to refute false conjectures and independently re-verifies every counterexample on CPU.
+4. **Gate 4 — Survivor Promotion & Proof Ledger:** Persists surviving candidate theorems, lineage, and failure traps to `outer_rsi_ledger.json` and `counterexample_bank.json`.
+
+```sh
+# Verify our new Erdős #500 exact upper bound (44979608298718469/80640000000000000 < 0.5577828411):
+python3 examples/erdos_500/verify_certificate.py
+
+# Initialize & bootstrap an outer-loop moonshot workspace on Modal A100:
+python3 -m rsi_library.outer_rsi init --problem erdos500 --workspace ./erdos500_outer
+python3 -m rsi_library.outer_rsi run-seeds --workspace ./erdos500_outer --gpu A100 --budget 35
+python3 -m rsi_library.outer_rsi status --workspace ./erdos500_outer
+```
+
+See [examples/erdos_500/README.md](examples/erdos_500/README.md) for the certified `M7+` bound and full verification details.

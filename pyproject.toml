@@ -13,6 +13,7 @@ dependencies = []
 [project.scripts]
 rsi-library = "rsi_library.__main__:main"
 rsi-gateway = "rsi_library.gateway.__main__:main"
+rsi-outer = "rsi_library.outer_rsi.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["rsi_library*"]
