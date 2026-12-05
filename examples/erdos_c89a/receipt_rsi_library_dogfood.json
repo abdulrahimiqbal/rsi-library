@@ -1,0 +1,61 @@
+{
+  "job_id": "job_aba30b24bbea574e380b12ed40bee1ff",
+  "canvas_id": "job_aba30b24bbea574e380b12ed40bee1ff",
+  "share_id": "shr_cbe461de60049b8ca5797b1e0433a5f1",
+  "agent_driven": true,
+  "server_llm_key_required": false,
+  "gpu_name": "NVIDIA A100-SXM4-40GB",
+  "total_trials": 3,
+  "baseline_metric": 0.879313,
+  "best_metric": 0.835536,
+  "total_gpu_seconds": 20.066,
+  "total_billed_microusd": 41841,
+  "spent_microusd_verified": 41841,
+  "remaining_credits_microusd": 958159,
+  "canvas_nodes": 3,
+  "canvas_edges": 2,
+  "trials": [
+    {
+      "id": 0,
+      "parent_trial_id": null,
+      "status": "kept",
+      "metric": 0.879313,
+      "c4_density_approx": 0.030138879313,
+      "hypothesis": "Baseline [SK2026] 3,840-block step graphon (c4 = 0.030138879313)",
+      "gpu_seconds": 6.897,
+      "diff_len": 0
+    },
+    {
+      "id": 1,
+      "parent_trial_id": 0,
+      "status": "kept",
+      "metric": 0.838445,
+      "c4_density_approx": 0.030138838445,
+      "hypothesis": "Unlock all 88,352 G16000 pair orbits via [Asl2026] L-BFGS-B checkpoint (c4 = 0.030138838445)",
+      "gpu_seconds": 6.332,
+      "diff_len": 1553
+    },
+    {
+      "id": 2,
+      "parent_trial_id": 1,
+      "status": "kept",
+      "metric": 0.835536,
+      "c4_density_approx": 0.030138835536,
+      "hypothesis": "4-round exact FP64 active-set projected L-BFGS on A100-80GB beating [Ina2026] 7,680-block record using 3,840 blocks (c4 = 0.030138835536)",
+      "gpu_seconds": 6.837,
+      "diff_len": 6000
+    }
+  ],
+  "verified_endpoints": [
+    "POST /mcp (create_free_key)",
+    "POST /mcp (run_gpu_trial)",
+    "POST /v1/gpu/trial",
+    "GET /v1/jobs/{job_id}",
+    "GET /v1/usage",
+    "GET /v1/canvases/{canvas_id}",
+    "GET /v1/share/{share_id} (zero-auth)",
+    "GET /v1/share/{share_id}/artifact (zero-auth)",
+    "GET /runs/{share_id} (zero-auth)"
+  ],
+  "downloadable_winner_artifact_bytes": 30018
+}
